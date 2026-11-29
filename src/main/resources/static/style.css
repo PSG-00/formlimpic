@@ -873,8 +873,126 @@ td:first-child {
   background: white;
   border-radius: 10px;
   border: 1px solid #e9d5ff;
-  max-height: 380px;
+  max-height: 520px;
   overflow-y: auto;
+}
+.admin-nav-btn {
+  background: linear-gradient(135deg, #a855f7 0%, #ec4899 100%) !important;
+  color: white !important;
+  border: none !important;
+}
+.admin-kpi-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(130px, 1fr));
+  gap: 10px;
+  margin-bottom: 18px;
+}
+.admin-kpi {
+  background: #fdf9ff;
+  border: 1px solid #f0abfc;
+  border-radius: 12px;
+  padding: 12px 14px;
+}
+.admin-kpi-val {
+  font-size: 20px;
+  font-weight: 800;
+  color: #6b21a8;
+  margin-top: 4px;
+}
+.admin-subtabs {
+  display: flex;
+  gap: 8px;
+  margin-bottom: 12px;
+  flex-wrap: wrap;
+}
+.subtab-btn {
+  background: #f4f2ef;
+  color: #555;
+  border: 1px solid #e2deda;
+  padding: 7px 14px;
+  border-radius: 999px;
+  font-size: 13px;
+  font-weight: 600;
+}
+.subtab-btn.active {
+  background: #202126;
+  color: white;
+  border-color: #202126;
+}
+.btn-xs {
+  padding: 4px 10px !important;
+  font-size: 12px !important;
+  border-radius: 6px !important;
+}
+.admin-row-actions {
+  white-space: nowrap;
+}
+.dday-badge {
+  display: inline-block;
+  margin-left: 4px;
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: #fee2e2;
+  color: #991b1b;
+  font-size: 11px;
+  font-weight: 700;
+}
+.home-tabs-head {
+  flex-wrap: wrap;
+  gap: 12px;
+}
+.home-tabs {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.home-tab-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 18px;
+  border-radius: 999px;
+  border: 1.5px solid #e2deda;
+  background: white;
+  color: #555;
+  font-size: 15px;
+  font-weight: 700;
+  cursor: pointer;
+  transition: all 0.15s ease;
+}
+.home-tab-btn:hover {
+  border-color: #ed52b6;
+  color: #202126;
+}
+.home-tab-btn.active {
+  background: #202126;
+  color: white;
+  border-color: #202126;
+}
+.tab-count {
+  display: inline-block;
+  padding: 1px 8px;
+  border-radius: 999px;
+  background: #f0eeeb;
+  color: #555;
+  font-size: 12px;
+  font-weight: 700;
+}
+.home-tab-btn.active .tab-count {
+  background: rgba(255, 255, 255, 0.22);
+  color: white;
+}
+.home-search-bar {
+  margin-bottom: 16px;
+}
+.home-search-bar input {
+  width: 100%;
+  max-width: 360px;
+  padding: 10px 14px;
+  border: 1px solid #dedbd8;
+  border-radius: 10px;
+  font-size: 14px;
+  background: white;
 }
 .kakao-mini-badge {
   display: inline-block;

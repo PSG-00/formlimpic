@@ -74,4 +74,24 @@ public class ArchivedResults {
                 }, ownerId, ownerId);
         return list;
     }
+
+    /** Submission counts per form in PostgreSQL. */
+    public Map<String, Integer> submissionCounts() {
+        Map<String, Integer> counts = new HashMap<>();
+        jdbc.query("SELECT form_id, count(*) AS cnt FROM submissions GROUP BY form_id", rs -> {
+            counts.put(rs.getString("form_id"), rs.getInt("cnt"));
+        });
+        return counts;
+    }
+
+    /** User IDs holding tickets in any active form stored in PostgreSQL. */
+    public Set<String> activeParticipantIds() {
+        Set<String> owners = new HashSet<>();
+        jdbc.query("SELECT form_id, owner_id FROM memberships", rs -> {
+            if (store.hasActiveForm(rs.getString("form_id"))) {
+                owners.add(rs.getString("owner_id"));
+            }
+        });
+        return owners;
+    }
 }

@@ -89,9 +89,11 @@ public class WebApi {
         return archive;
     }
     private ReceiptStore.Ranking rankingFor(String formId) {
+        store.form(formId);
         return store.isArchived(formId) ? archive().ranking(formId) : store.ranking(formId);
     }
     private ReceiptStore.Receipt mineFor(String formId, String owner) {
+        store.form(formId);
         return store.isArchived(formId) ? archive().mine(formId, owner) : store.mine(formId, owner);
     }
 
@@ -120,7 +122,10 @@ public class WebApi {
         }
     }
     record AdminToggleRequest(boolean adminOnly) {}
-    record AdminUserRow(String id, String username, String membershipCode, String role, boolean hasDiscordWebhook, boolean isKakao, Instant createdAt) {}
+    record RoleUpdateRequest(String role) {}
+    record CleanupSmallFormsRequest(Integer maxParticipants) {}
+    record AdminUserRow(String id, String username, String membershipCode, String role, boolean hasDiscordWebhook, boolean isKakao, Instant createdAt, Instant deletedAt, Instant purgeAt) {}
+    record DeletedFormRow(String id, String title, Instant startsAt, Instant expiresAt, int submissions, Instant deletedAt, Instant purgeAt) {}
 
     @ModelAttribute void headers(HttpServletRequest request, HttpServletResponse response) {
         response.setHeader("Cache-Control", "no-store");
@@ -129,7 +134,15 @@ public class WebApi {
 
     private UserProfile current(HttpSession session) {
         if (session == null) return null;
-        return (UserProfile) session.getAttribute("auth_user");
+        UserProfile cached = (UserProfile) session.getAttribute("auth_user");
+        if (cached == null) return null;
+        if (store.isUserDeleted(cached.id())) {
+            session.invalidate();
+            return null;
+        }
+        return store.findActiveUserById(cached.id())
+                .map(u -> new UserProfile(u.id(), u.username(), u.membershipCode(), u.discordWebhookUrl(), u.role()))
+                .orElse(null);
     }
 
     // HttpSession 파라미터는 세션이 없으면 새로 만들기 때문에, 로그인 확인만 하는 곳은 getSession(false)로 읽는다
@@ -173,6 +186,9 @@ public class WebApi {
         if (req.username() == null || req.password() == null) throw new IllegalArgumentException("아이디와 비밀번호를 입력해주세요.");
         ReceiptStore.User user = store.findUserByUsername(req.username().trim())
                 .orElseThrow(() -> new IllegalArgumentException("아이디 또는 비밀번호가 일치하지 않습니다."));
+        if (store.isUserDeleted(user.id())) {
+            throw new IllegalArgumentException("삭제 대기 중인 계정입니다. 관리자에게 복구를 문의하세요.");
+        }
         if (!passwordWork(() -> encoder.matches(req.password(), user.passwordHash()))) {
             throw new IllegalArgumentException("아이디 또는 비밀번호가 일치하지 않습니다.");
         }
@@ -210,7 +226,9 @@ public class WebApi {
 
             UserProfile profile = new UserProfile(user.id(), user.username(), user.membershipCode(), user.discordWebhookUrl(), user.role());
             req.getSession().setAttribute("auth_user", profile);
-            res.sendRedirect("/#mypage");
+            res.sendRedirect("/#my");
+        } catch (IllegalArgumentException deleted) {
+            res.sendRedirect("/#login?kakaoError=deleted");
         } catch (Exception e) {
             res.sendRedirect("/#login?kakaoError=fail");
         }
@@ -331,26 +349,188 @@ public class WebApi {
         return Map.of("adminOnlyFormCreation", store.isAdminOnlyFormCreation());
     }
 
+    private AdminUserRow toAdminUserRow(ReceiptStore.User u, Instant deletedAt) {
+        boolean hasWebhook = u.discordWebhookUrl() != null && !u.discordWebhookUrl().isBlank();
+        boolean isKakao = u.username() != null && u.username().startsWith("kakao_");
+        Instant purgeAt = deletedAt != null ? deletedAt.plus(ReceiptStore.TRASH_RETENTION) : null;
+        return new AdminUserRow(u.id(), u.username(), u.membershipCode(), u.role(), hasWebhook, isKakao, u.createdAt(), deletedAt, purgeAt);
+    }
+
+    private Set<String> collectActiveParticipantIds() {
+        Set<String> participants = new HashSet<>(store.inMemoryActiveParticipantIds());
+        boolean anyArchivedActive = store.forms().stream().anyMatch(f -> store.isArchived(f.id()));
+        if (anyArchivedActive && archive != null) {
+            participants.addAll(archive.activeParticipantIds());
+        }
+        return participants;
+    }
+
+    private Map<String, Integer> collectSubmissionCounts(boolean needArchived) {
+        if (!needArchived) return Map.of();
+        return archive().submissionCounts();
+    }
+
     @GetMapping("/admin/users")
     Object getAdminUsers(HttpServletRequest req) {
         requireAdmin(req);
         List<ReceiptStore.User> all = store.allUsers();
+        List<ReceiptStore.DeletedUser> deleted = store.deletedUsers();
+        Set<String> activeParticipants = collectActiveParticipantIds();
+
         List<AdminUserRow> rows = new ArrayList<>(all.size());
+        int adminCount = 0;
         int webhookCount = 0;
         int kakaoCount = 0;
+        int idleLoadtestCount = 0;
         for (ReceiptStore.User u : all) {
-            boolean hasWebhook = u.discordWebhookUrl() != null && !u.discordWebhookUrl().isBlank();
-            boolean isKakao = u.username() != null && u.username().startsWith("kakao_");
-            if (hasWebhook) webhookCount++;
-            if (isKakao) kakaoCount++;
-            rows.add(new AdminUserRow(u.id(), u.username(), u.membershipCode(), u.role(), hasWebhook, isKakao, u.createdAt()));
+            AdminUserRow row = toAdminUserRow(u, null);
+            if ("ADMIN".equalsIgnoreCase(u.role())) adminCount++;
+            if (row.hasDiscordWebhook()) webhookCount++;
+            if (row.isKakao()) kakaoCount++;
+            if (u.username() != null && u.username().startsWith("u_")
+                    && !"ADMIN".equalsIgnoreCase(u.role()) && !activeParticipants.contains(u.id())) {
+                idleLoadtestCount++;
+            }
+            rows.add(row);
+        }
+        List<AdminUserRow> deletedRows = new ArrayList<>(deleted.size());
+        for (ReceiptStore.DeletedUser du : deleted) {
+            deletedRows.add(toAdminUserRow(du.user(), du.deletedAt()));
+        }
+        Map<String, Object> result = new HashMap<>();
+        result.put("totalUsers", rows.size());
+        result.put("adminUsersCount", adminCount);
+        result.put("webhookRegisteredCount", webhookCount);
+        result.put("kakaoUsersCount", kakaoCount);
+        result.put("deletedUsersCount", deletedRows.size());
+        result.put("idleLoadtestUsersCount", idleLoadtestCount);
+        result.put("users", rows);
+        result.put("deletedUsers", deletedRows);
+        return result;
+    }
+
+    @PutMapping("/admin/users/{id}/role")
+    Object updateAdminUserRole(@PathVariable String id, @RequestBody RoleUpdateRequest body, HttpServletRequest req) {
+        UserProfile admin = requireAdmin(req);
+        if (body == null || body.role() == null) throw new IllegalArgumentException("변경할 권한을 지정해주세요.");
+        if (admin.id().equals(id) && !"ADMIN".equalsIgnoreCase(body.role())) {
+            throw new IllegalArgumentException("본인 계정의 관리자 권한은 해제할 수 없습니다.");
+        }
+        ReceiptStore.User updated = store.updateUserRole(id, body.role());
+        return Map.of("ok", true, "user", toAdminUserRow(updated, null));
+    }
+
+    @DeleteMapping("/admin/users/{id}")
+    Object softDeleteAdminUser(@PathVariable String id, HttpServletRequest req) {
+        UserProfile admin = requireAdmin(req);
+        if (admin.id().equals(id)) {
+            throw new IllegalArgumentException("본인 계정은 삭제할 수 없습니다.");
+        }
+        store.softDeleteUser(id);
+        return Map.of("ok", true, "deletedUserId", id);
+    }
+
+    @PostMapping("/admin/users/{id}/restore")
+    Object restoreAdminUser(@PathVariable String id, HttpServletRequest req) {
+        requireAdmin(req);
+        ReceiptStore.User restored = store.restoreUser(id);
+        return Map.of("ok", true, "user", toAdminUserRow(restored, null));
+    }
+
+    @DeleteMapping("/admin/users/{id}/purge")
+    Object purgeAdminUser(@PathVariable String id, HttpServletRequest req) {
+        UserProfile admin = requireAdmin(req);
+        if (admin.id().equals(id)) {
+            throw new IllegalArgumentException("본인 계정은 삭제할 수 없습니다.");
+        }
+        store.purgeUser(id);
+        return Map.of("ok", true, "purgedUserId", id);
+    }
+
+    @GetMapping("/admin/forms/deleted")
+    Object getDeletedForms(HttpServletRequest req) {
+        requireAdmin(req);
+        List<ReceiptStore.DeletedForm> deleted = store.deletedForms();
+        List<ReceiptStore.Form> active = store.forms();
+        boolean needArchived = deleted.stream().anyMatch(df -> store.isArchived(df.form().id()))
+                || (archive != null && active.stream().anyMatch(f -> store.isArchived(f.id())));
+        Map<String, Integer> dbCounts = (needArchived && archive != null) ? archive.submissionCounts() : Map.of();
+
+        List<DeletedFormRow> rows = new ArrayList<>(deleted.size());
+        for (ReceiptStore.DeletedForm df : deleted) {
+            ReceiptStore.Form f = df.form();
+            int subs = store.isArchived(f.id()) ? dbCounts.getOrDefault(f.id(), 0) : store.submissionCount(f.id());
+            rows.add(new DeletedFormRow(f.id(), f.title(), f.startsAt(), f.expiresAt(), subs, df.deletedAt(), df.deletedAt().plus(ReceiptStore.TRASH_RETENTION)));
+        }
+
+        Instant current = store.now();
+        int smallClosedFormsCount = 0;
+        for (ReceiptStore.Form f : active) {
+            if (!current.isBefore(ReceiptStore.resultsAt(f))) {
+                int subs = store.isArchived(f.id()) ? dbCounts.getOrDefault(f.id(), 0) : store.submissionCount(f.id());
+                if (subs <= 3) smallClosedFormsCount++;
+            }
         }
         return Map.of(
-                "totalUsers", rows.size(),
-                "webhookRegisteredCount", webhookCount,
-                "kakaoUsersCount", kakaoCount,
-                "users", rows
+                "totalDeletedForms", rows.size(),
+                "smallClosedFormsCount", smallClosedFormsCount,
+                "deletedForms", rows
         );
+    }
+
+    @PostMapping("/admin/forms/{id}/restore")
+    Object restoreDeletedForm(@PathVariable String id, HttpServletRequest req) {
+        requireAdmin(req);
+        ReceiptStore.Form restored = store.restoreForm(id);
+        return Map.of("ok", true, "form", FormSummary.of(restored));
+    }
+
+    @DeleteMapping("/admin/forms/{id}/purge")
+    Object purgeDeletedForm(@PathVariable String id, HttpServletRequest req) {
+        requireAdmin(req);
+        store.purgeForm(id);
+        return Map.of("ok", true, "purgedFormId", id);
+    }
+
+    @PostMapping("/admin/cleanup/loadtest-users")
+    Object cleanupIdleLoadtestUsers(HttpServletRequest req) {
+        requireAdmin(req);
+        boolean anyArchivedActive = store.forms().stream().anyMatch(f -> store.isArchived(f.id()));
+        Set<String> activeParticipants = new HashSet<>(store.inMemoryActiveParticipantIds());
+        if (anyArchivedActive) {
+            activeParticipants.addAll(archive().activeParticipantIds());
+        }
+        List<String> targets = new ArrayList<>();
+        for (ReceiptStore.User u : store.allUsers()) {
+            if (u.username() != null && u.username().startsWith("u_")
+                    && !"ADMIN".equalsIgnoreCase(u.role())
+                    && !activeParticipants.contains(u.id())) {
+                targets.add(u.id());
+            }
+        }
+        int deleted = store.softDeleteUsers(targets);
+        return Map.of("ok", true, "deletedCount", deleted);
+    }
+
+    @PostMapping("/admin/cleanup/small-forms")
+    Object cleanupSmallClosedForms(@RequestBody(required = false) CleanupSmallFormsRequest body, HttpServletRequest req) {
+        requireAdmin(req);
+        int max = (body != null && body.maxParticipants() != null) ? Math.max(0, Math.min(body.maxParticipants(), 100)) : 3;
+        List<ReceiptStore.Form> active = store.forms();
+        boolean needArchived = active.stream().anyMatch(f -> store.isArchived(f.id()));
+        Map<String, Integer> dbCounts = collectSubmissionCounts(needArchived);
+        Instant current = store.now();
+        List<String> targets = new ArrayList<>();
+        for (ReceiptStore.Form f : active) {
+            if (!current.isBefore(ReceiptStore.resultsAt(f))) {
+                int subs = store.isArchived(f.id()) ? dbCounts.getOrDefault(f.id(), 0) : store.submissionCount(f.id());
+                if (subs <= max) {
+                    targets.add(f.id());
+                }
+            }
+        }
+        int deleted = store.softDeleteForms(targets);
+        return Map.of("ok", true, "deletedCount", deleted, "maxParticipants", max);
     }
 
     @GetMapping("/forms/{id}") Object detail(@PathVariable String id, HttpServletRequest req) {

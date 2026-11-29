@@ -57,6 +57,9 @@ public final class ReceiptStore implements AutoCloseable {
      * results open after it.
      */
     static final Duration RESULTS_FINALIZE_DELAY = Duration.ofSeconds(3);
+    public static final Duration TRASH_RETENTION = Duration.ofDays(30);
+    public record DeletedForm(Form form, Instant deletedAt) {}
+    public record DeletedUser(User user, Instant deletedAt) {}
     public record Event(long sequence, Properties values) {}
     private final FileChannel channel;
     private final FileLock lock;
@@ -65,11 +68,13 @@ public final class ReceiptStore implements AutoCloseable {
     // Events are not kept in memory: only their frame offsets, so the DB projection can re-read them from the journal
     private long eventCount;
     private long[] offsets = new long[1024]; // offsets[i] = file position of event i + 1 (guarded by channel)
-    private final Map<String, User> usersById = new HashMap<>();
+    private final Map<String, User> usersById = new ConcurrentHashMap<>();
+    private final Map<String, Instant> deletedUserIds = new ConcurrentHashMap<>();
     private final Map<String, User> usersByUsername = new HashMap<>();
     private final Map<String, User> usersByMembershipCode = new HashMap<>();
     private final Set<String> notifiedFormIds = new HashSet<>();
     private final Map<String, Form> forms = new LinkedHashMap<>();
+    private final Map<String, DeletedForm> deletedForms = new LinkedHashMap<>();
     private final Map<String, Ticket> tickets = new HashMap<>();
     private final Map<String, Ticket> ticketsByFormAndOwner = new HashMap<>();
     private final Map<String, Receipt> receipts = new HashMap<>();
@@ -336,6 +341,33 @@ public final class ReceiptStore implements AutoCloseable {
                     if (!u.membershipCode().isBlank()) usersByMembershipCode.put(u.membershipCode(), u);
                 }
             }
+            case "user_role" -> {
+                String userId = p.getProperty("userId");
+                String role = p.getProperty("role", "USER");
+                User old = usersById.get(userId);
+                if (old != null) {
+                    User u = new User(old.id(), old.username(), old.passwordHash(), old.membershipCode(), old.discordWebhookUrl(), role, old.createdAt());
+                    usersById.put(u.id(), u);
+                    usersByUsername.put(u.username(), u);
+                    if (!u.membershipCode().isBlank()) usersByMembershipCode.put(u.membershipCode(), u);
+                }
+            }
+            case "user_soft_deleted" -> {
+                String userId = p.getProperty("userId");
+                if (usersById.containsKey(userId)) {
+                    deletedUserIds.put(userId, Instant.parse(p.getProperty("time")));
+                }
+            }
+            case "user_restored" -> deletedUserIds.remove(p.getProperty("userId"));
+            case "user_purged" -> {
+                String userId = p.getProperty("userId");
+                deletedUserIds.remove(userId);
+                User removed = usersById.remove(userId);
+                if (removed != null) {
+                    usersByUsername.remove(removed.username());
+                    if (!removed.membershipCode().isBlank()) usersByMembershipCode.remove(removed.membershipCode());
+                }
+            }
             case "form_notified" -> notifiedFormIds.add(id);
             case "form" -> {
                 String owner = p.getProperty("owner", "");
@@ -351,8 +383,22 @@ public final class ReceiptStore implements AutoCloseable {
                 boolean hasLightstick = Boolean.parseBoolean(p.getProperty("hasLightstick", "false"));
                 forms.put(id, new Form(id, owner, p.getProperty("title"), p.getProperty("content"), Instant.parse(p.getProperty("start")), Instant.parse(p.getProperty("end")), hasBubble, hasLightstick, adminCreated, hasDelay));
             }
-            case "form_deleted" -> {
+            case "form_soft_deleted" -> {
+                Form f = forms.remove(id);
+                if (f != null) {
+                    deletedForms.put(id, new DeletedForm(f, Instant.parse(p.getProperty("time"))));
+                    rankings.remove(id);
+                }
+            }
+            case "form_restored" -> {
+                DeletedForm df = deletedForms.remove(id);
+                if (df != null) {
+                    forms.put(id, df.form());
+                }
+            }
+            case "form_deleted", "form_purged" -> {
                 forms.remove(id);
+                deletedForms.remove(id);
                 notifiedFormIds.remove(id);
                 archivedFormIds.remove(id);
                 evictSubmissions(id);
@@ -410,7 +456,17 @@ public final class ReceiptStore implements AutoCloseable {
     public User registerUser(String username, String passwordHash) { return durable(() -> registerUserLocked(username, passwordHash)); }
     public User registerOrFindOauthUser(String username, String passwordHash) { return durable(() -> registerOrFindOauthUserLocked(username, passwordHash)); }
     public void setAdminOnlyFormCreation(boolean adminOnly) { durable(() -> { setAdminOnlyFormCreationLocked(adminOnly); return null; }); }
-    public void deleteForm(String formId) { durable(() -> { deleteFormLocked(formId); return null; }); }
+    /** Soft-deletes a form (recoverable for 30 days). */
+    public void deleteForm(String formId) { durable(() -> { softDeleteFormLocked(formId); return null; }); }
+    public int softDeleteForms(Collection<String> formIds) { return durable(() -> softDeleteFormsLocked(formIds)); }
+    public Form restoreForm(String formId) { return durable(() -> restoreFormLocked(formId)); }
+    public void purgeForm(String formId) { durable(() -> { purgeFormLocked(formId); return null; }); }
+    public User updateUserRole(String userId, String role) { return durable(() -> updateUserRoleLocked(userId, role)); }
+    public void softDeleteUser(String userId) { durable(() -> { softDeleteUserLocked(userId); return null; }); }
+    public int softDeleteUsers(Collection<String> userIds) { return durable(() -> softDeleteUsersLocked(userIds)); }
+    public User restoreUser(String userId) { return durable(() -> restoreUserLocked(userId)); }
+    public void purgeUser(String userId) { durable(() -> { purgeUserLocked(userId); return null; }); }
+    public int purgeExpiredTrash() { return durable(this::purgeExpiredTrashLocked); }
     public User updateUserPassword(String userId, String passwordHash) { return durable(() -> updateUserPasswordLocked(userId, passwordHash)); }
     public Form create(String owner, String title, String content, Instant start, Instant end, boolean hasBubble, boolean hasDelay) {
         return create(owner, title, content, start, end, hasBubble, false, hasDelay);
@@ -442,10 +498,17 @@ public final class ReceiptStore implements AutoCloseable {
             if (!ticketsByForm.containsKey(f.id()) || !notifiedFormIds.contains(f.id()) || resultsAt(f).isAfter(resultsBefore)) continue;
             list.add(new ArchiveCandidate(f.id(), lastSequenceByForm.getOrDefault(f.id(), 0L), receiptsByForm.getOrDefault(f.id(), List.of()).size()));
         }
+        for (DeletedForm df : deletedForms.values()) {
+            Form f = df.form();
+            if (!ticketsByForm.containsKey(f.id()) || resultsAt(f).isAfter(resultsBefore)) continue;
+            list.add(new ArchiveCandidate(f.id(), lastSequenceByForm.getOrDefault(f.id(), 0L), receiptsByForm.getOrDefault(f.id(), List.of()).size()));
+        }
         return list;
     }
     private synchronized void archiveFormLocked(String formId) {
-        Form f = form(formId);
+        Form f = forms.get(formId);
+        if (f == null && deletedForms.containsKey(formId)) f = deletedForms.get(formId).form();
+        if (f == null) throw new IllegalArgumentException("폼림픽을 찾을 수 없습니다.");
         if (archivedFormIds.contains(formId)) return;
         if (now().isBefore(resultsAt(f))) throw new IllegalStateException("진행 중인 폼림픽은 보관할 수 없습니다.");
         append(props("type", "form_archived", "id", formId));
@@ -461,6 +524,9 @@ public final class ReceiptStore implements AutoCloseable {
         username = text(username, 30);
         User existing = usersByUsername.get(username);
         if (existing != null) {
+            if (deletedUserIds.containsKey(existing.id())) {
+                throw new IllegalArgumentException("삭제 대기 중인 계정입니다. 관리자에게 복구를 문의하세요.");
+            }
             return existing;
         }
         return createAndSaveUser(username, passwordHash);
@@ -484,12 +550,101 @@ public final class ReceiptStore implements AutoCloseable {
     private synchronized void setAdminOnlyFormCreationLocked(boolean adminOnly) {
         append(props("type", "setting", "key", "adminOnlyFormCreation", "value", Boolean.toString(adminOnly)));
     }
-    private synchronized void deleteFormLocked(String formId) {
+    private synchronized void softDeleteFormLocked(String formId) {
         if (!forms.containsKey(formId)) throw new IllegalArgumentException("삭제할 폼림픽을 찾을 수 없습니다.");
-        append(props("type", "form_deleted", "id", formId));
+        append(props("type", "form_soft_deleted", "id", formId, "time", now().toString()));
+    }
+    private synchronized int softDeleteFormsLocked(Collection<String> formIds) {
+        if (formIds == null || formIds.isEmpty()) return 0;
+        String nowStr = now().toString();
+        int count = 0;
+        for (String formId : formIds) {
+            if (forms.containsKey(formId)) {
+                append(props("type", "form_soft_deleted", "id", formId, "time", nowStr));
+                count++;
+            }
+        }
+        return count;
+    }
+    private synchronized Form restoreFormLocked(String formId) {
+        if (!deletedForms.containsKey(formId)) throw new IllegalArgumentException("복구할 폼림픽을 찾을 수 없습니다.");
+        append(props("type", "form_restored", "id", formId, "time", now().toString()));
+        return forms.get(formId);
+    }
+    private synchronized void purgeFormLocked(String formId) {
+        if (!deletedForms.containsKey(formId) && !forms.containsKey(formId)) {
+            throw new IllegalArgumentException("영구 삭제할 폼림픽을 찾을 수 없습니다.");
+        }
+        append(props("type", "form_purged", "id", formId, "time", now().toString()));
+    }
+    private synchronized User updateUserRoleLocked(String userId, String role) {
+        User u = usersById.get(userId);
+        if (u == null || deletedUserIds.containsKey(userId)) {
+            throw new IllegalArgumentException("사용자를 찾을 수 없습니다.");
+        }
+        String normalized = "ADMIN".equalsIgnoreCase(role) ? "ADMIN" : "USER".equalsIgnoreCase(role) ? "USER" : null;
+        if (normalized == null) throw new IllegalArgumentException("올바른 권한을 지정해주세요.");
+        if ("admin".equalsIgnoreCase(u.username()) && !"ADMIN".equals(normalized)) {
+            throw new IllegalArgumentException("기본 관리자 계정의 권한은 해제할 수 없습니다.");
+        }
+        append(props("type", "user_role", "userId", userId, "role", normalized, "time", now().toString()));
+        return usersById.get(userId);
+    }
+    private synchronized void softDeleteUserLocked(String userId) {
+        User u = usersById.get(userId);
+        if (u == null || deletedUserIds.containsKey(userId)) {
+            throw new IllegalArgumentException("삭제할 사용자를 찾을 수 없습니다.");
+        }
+        if ("admin".equalsIgnoreCase(u.username())) {
+            throw new IllegalArgumentException("기본 관리자 계정은 삭제할 수 없습니다.");
+        }
+        append(props("type", "user_soft_deleted", "userId", userId, "time", now().toString()));
+    }
+    private synchronized int softDeleteUsersLocked(Collection<String> userIds) {
+        if (userIds == null || userIds.isEmpty()) return 0;
+        String nowStr = now().toString();
+        int count = 0;
+        for (String userId : userIds) {
+            User u = usersById.get(userId);
+            if (u != null && !deletedUserIds.containsKey(userId) && !"admin".equalsIgnoreCase(u.username())) {
+                append(props("type", "user_soft_deleted", "userId", userId, "time", nowStr));
+                count++;
+            }
+        }
+        return count;
+    }
+    private synchronized User restoreUserLocked(String userId) {
+        if (!deletedUserIds.containsKey(userId) || !usersById.containsKey(userId)) {
+            throw new IllegalArgumentException("복구할 사용자를 찾을 수 없습니다.");
+        }
+        append(props("type", "user_restored", "userId", userId, "time", now().toString()));
+        return usersById.get(userId);
+    }
+    private synchronized void purgeUserLocked(String userId) {
+        User u = usersById.get(userId);
+        if (u == null) throw new IllegalArgumentException("영구 삭제할 사용자를 찾을 수 없습니다.");
+        if ("admin".equalsIgnoreCase(u.username())) {
+            throw new IllegalArgumentException("기본 관리자 계정은 삭제할 수 없습니다.");
+        }
+        append(props("type", "user_purged", "userId", userId, "time", now().toString()));
+    }
+    private synchronized int purgeExpiredTrashLocked() {
+        Instant cutoff = now().minus(TRASH_RETENTION);
+        String nowStr = now().toString();
+        List<String> expiredUsers = new ArrayList<>();
+        for (Map.Entry<String, Instant> e : deletedUserIds.entrySet()) {
+            if (!e.getValue().isAfter(cutoff)) expiredUsers.add(e.getKey());
+        }
+        List<String> expiredForms = new ArrayList<>();
+        for (Map.Entry<String, DeletedForm> e : deletedForms.entrySet()) {
+            if (!e.getValue().deletedAt().isAfter(cutoff)) expiredForms.add(e.getKey());
+        }
+        for (String uid : expiredUsers) append(props("type", "user_purged", "userId", uid, "time", nowStr));
+        for (String fid : expiredForms) append(props("type", "form_purged", "id", fid, "time", nowStr));
+        return expiredUsers.size() + expiredForms.size();
     }
     public synchronized boolean isOwnerAdmin(String ownerId) {
-        if (ownerId == null || ownerId.isBlank()) return false;
+        if (ownerId == null || ownerId.isBlank() || deletedUserIds.containsKey(ownerId)) return false;
         User u = usersById.get(ownerId);
         return u != null && "ADMIN".equalsIgnoreCase(u.role());
     }
@@ -499,6 +654,14 @@ public final class ReceiptStore implements AutoCloseable {
         append(props("type", "user_password", "id", UUID.randomUUID().toString(), "userId", userId, "hash", passwordHash, "time", now().toString()));
         return usersById.get(userId);
     }
+    public boolean isUserDeleted(String userId) {
+        return userId != null && deletedUserIds.containsKey(userId);
+    }
+    public Optional<User> findActiveUserById(String id) {
+        if (id == null || deletedUserIds.containsKey(id)) return Optional.empty();
+        User u = usersById.get(id);
+        return (u != null && !deletedUserIds.containsKey(id)) ? Optional.of(u) : Optional.empty();
+    }
     public synchronized Optional<User> findUserByUsername(String username) {
         if (username == null) return Optional.empty();
         return Optional.ofNullable(usersByUsername.get(username));
@@ -507,10 +670,46 @@ public final class ReceiptStore implements AutoCloseable {
         if (id == null) return Optional.empty();
         return Optional.ofNullable(usersById.get(id));
     }
+    /** Active (non-deleted) users ordered by creation time descending. */
     public synchronized List<User> allUsers() {
-        List<User> list = new ArrayList<>(usersById.values());
+        List<User> list = new ArrayList<>();
+        for (User u : usersById.values()) {
+            if (!deletedUserIds.containsKey(u.id())) list.add(u);
+        }
         list.sort(Comparator.comparing(User::createdAt, Comparator.nullsLast(Comparator.reverseOrder())));
         return list;
+    }
+    /** Soft-deleted users still within the 30-day recovery window, ordered by deletion time descending. */
+    public synchronized List<DeletedUser> deletedUsers() {
+        List<DeletedUser> list = new ArrayList<>();
+        for (Map.Entry<String, Instant> e : deletedUserIds.entrySet()) {
+            User u = usersById.get(e.getKey());
+            if (u != null) list.add(new DeletedUser(u, e.getValue()));
+        }
+        list.sort(Comparator.comparing(DeletedUser::deletedAt, Comparator.reverseOrder()));
+        return list;
+    }
+    /** Soft-deleted forms still within the 30-day recovery window, ordered by deletion time descending. */
+    public synchronized List<DeletedForm> deletedForms() {
+        List<DeletedForm> list = new ArrayList<>(deletedForms.values());
+        list.sort(Comparator.comparing(DeletedForm::deletedAt, Comparator.reverseOrder()));
+        return list;
+    }
+    public synchronized boolean hasActiveForm(String formId) {
+        return formId != null && forms.containsKey(formId);
+    }
+    public synchronized int submissionCount(String formId) {
+        return receiptsByForm.getOrDefault(formId, List.of()).size();
+    }
+    /** User IDs holding tickets in any active in-memory form. */
+    public synchronized Set<String> inMemoryActiveParticipantIds() {
+        Set<String> owners = new HashSet<>();
+        for (String formId : forms.keySet()) {
+            for (Ticket t : ticketsByForm.getOrDefault(formId, List.of())) {
+                owners.add(t.owner());
+            }
+        }
+        return owners;
     }
     public synchronized List<Form> forms() { return new ArrayList<>(forms.values()); }
     public synchronized Form form(String id) { Form f = forms.get(id); if (f == null) throw new IllegalArgumentException("폼림픽을 찾을 수 없습니다."); return f; }
@@ -620,8 +819,9 @@ public final class ReceiptStore implements AutoCloseable {
             Receipt r = receipts.get(t.id());
             if (r != null) {
                 Form f = forms.get(t.formId());
+                if (f == null) continue;
                 int rank = 0;
-                if (f != null && !now().isBefore(resultsAt(f))) {
+                if (!now().isBefore(resultsAt(f))) {
                     rank = ranking(f.id()).rankByTicket().getOrDefault(t.id(), 0);
                 }
                 list.add(new SubmissionSummary(f, t, r, rank));

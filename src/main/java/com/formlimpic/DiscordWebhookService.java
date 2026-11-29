@@ -101,7 +101,7 @@ public class DiscordWebhookService {
             int rank = i + 1;
             ReceiptStore.Receipt r = results.get(i);
             store.ticketById(r.ticketId()).ifPresent(ticket -> {
-                store.findUserById(ticket.owner()).ifPresent(user -> {
+                store.findActiveUserById(ticket.owner()).ifPresent(user -> {
                     String webhookUrl = user.discordWebhookUrl();
                     if (webhookUrl != null && !webhookUrl.isBlank()) {
                         sendResultWebhook(webhookUrl, form, user, r, rank, total);

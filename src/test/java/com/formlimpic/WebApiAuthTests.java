@@ -539,4 +539,129 @@ class WebApiAuthTests {
 
         store.close();
     }
+
+    @Test
+    void adminRolePromotionSoftDeleteRestoreAndBulkCleanup() throws Exception {
+        ReceiptStoreTests.TestClock clock = new ReceiptStoreTests.TestClock();
+        ReceiptStore store = new ReceiptStore(dir.resolve("admin_cleanup_journal"), clock);
+        BCryptPasswordEncoder encoder = new BCryptPasswordEncoder();
+        var admin = store.registerUser("admin", encoder.encode("adminpw"));
+        var normal = store.registerUser("member1", encoder.encode("memberpw"));
+        var activeBot = store.registerUser("u_active_1", "hash");
+        var idleBot1 = store.registerUser("u_idle_1", "hash");
+        var idleBot2 = store.registerUser("u_idle_2", "hash");
+        var u3 = store.registerUser("fan3", "hash");
+        var u4 = store.registerUser("fan4", "hash");
+
+        var smallClosed = store.create(admin.id(), "소규모 마감 폼", "c", clock.value.plusSeconds(10), clock.value.plusSeconds(20), false, false);
+        var bigClosed = store.create(admin.id(), "대규모 마감 폼", "c", clock.value.plusSeconds(10), clock.value.plusSeconds(20), false, false);
+        var stillOpen = store.create(admin.id(), "진행 중인 폼", "c", clock.value.plusSeconds(10), clock.value.plusSeconds(300), false, false);
+
+        clock.value = clock.value.plusSeconds(12);
+        // smallClosed has 2 submissions (<= 3)
+        store.ticket(smallClosed.id(), normal.id());
+        store.submit(smallClosed.id(), normal.id(), "M1", "010");
+        store.ticket(smallClosed.id(), u3.id());
+        store.submit(smallClosed.id(), u3.id(), "F3", "010");
+
+        // bigClosed has 4 submissions (> 3), including activeBot
+        for (var u : List.of(normal, activeBot, u3, u4)) {
+            store.ticket(bigClosed.id(), u.id());
+            store.submit(bigClosed.id(), u.id(), u.username(), "010");
+        }
+
+        // Advance past smallClosed & bigClosed resultsAt, while stillOpen remains open (0 submissions)
+        clock.value = clock.value.plusSeconds(20);
+
+        MockMvc mockMvc = MockMvcBuilders.standaloneSetup(new WebApi(store, encoder, new DiscordWebhookService(store))).build();
+        MockHttpSession adminSession = new MockHttpSession();
+        adminSession.setAttribute("auth_user", new WebApi.UserProfile(admin.id(), admin.username(), admin.membershipCode(), "", "ADMIN"));
+        MockHttpSession memberSession = new MockHttpSession();
+        memberSession.setAttribute("auth_user", new WebApi.UserProfile(normal.id(), normal.username(), normal.membershipCode(), "", "USER"));
+
+        // 1. Promote member1 to ADMIN -> memberSession immediately gains admin access
+        mockMvc.perform(put("/api/admin/users/" + normal.id() + "/role")
+                        .session(adminSession)
+                        .header("X-Formlimpic", "formlimpic")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"role\":\"ADMIN\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.user.role").value("ADMIN"));
+
+        mockMvc.perform(get("/api/admin/settings").session(memberSession))
+                .andExpect(status().isOk());
+
+        // Demote member1 back to USER -> immediately loses admin access
+        mockMvc.perform(put("/api/admin/users/" + normal.id() + "/role")
+                        .session(adminSession)
+                        .header("X-Formlimpic", "formlimpic")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"role\":\"USER\"}"))
+                .andExpect(status().isOk());
+        mockMvc.perform(get("/api/admin/settings").session(memberSession))
+                .andExpect(status().isBadRequest());
+
+        // Cannot demote or delete root admin
+        mockMvc.perform(delete("/api/admin/users/" + admin.id())
+                        .session(adminSession)
+                        .header("X-Formlimpic", "formlimpic"))
+                .andExpect(status().isBadRequest());
+
+        // 2. Soft-delete member1 -> login blocked, then restore -> login works again
+        mockMvc.perform(delete("/api/admin/users/" + normal.id())
+                        .session(adminSession)
+                        .header("X-Formlimpic", "formlimpic"))
+                .andExpect(status().isOk());
+
+        mockMvc.perform(post("/api/auth/login")
+                        .header("X-Formlimpic", "formlimpic")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"username\":\"member1\",\"password\":\"memberpw\"}"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.message").value("삭제 대기 중인 계정입니다. 관리자에게 복구를 문의하세요."));
+
+        mockMvc.perform(post("/api/admin/users/" + normal.id() + "/restore")
+                        .session(adminSession)
+                        .header("X-Formlimpic", "formlimpic"))
+                .andExpect(status().isOk());
+
+        mockMvc.perform(post("/api/auth/login")
+                        .header("X-Formlimpic", "formlimpic")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"username\":\"member1\",\"password\":\"memberpw\"}"))
+                .andExpect(status().isOk());
+
+        // 3. Bulk cleanup: small closed forms (<= 3 participants) -> deletes smallClosed only, keeps bigClosed & stillOpen
+        mockMvc.perform(post("/api/admin/cleanup/small-forms")
+                        .session(adminSession)
+                        .header("X-Formlimpic", "formlimpic")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"maxParticipants\":3}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.deletedCount").value(1));
+
+        assertEquals(2, store.forms().size());
+        assertEquals(1, store.deletedForms().size());
+
+        // Restore deleted form from admin trash -> back to 3 active forms with intact submissions!
+        mockMvc.perform(post("/api/admin/forms/" + smallClosed.id() + "/restore")
+                        .session(adminSession)
+                        .header("X-Formlimpic", "formlimpic"))
+                .andExpect(status().isOk());
+        assertEquals(3, store.forms().size());
+        assertEquals(2, store.results(smallClosed.id()).size());
+
+        // 4. Bulk cleanup: idle u_* loadtest users -> deletes idleBot1 & idleBot2, keeps activeBot
+        mockMvc.perform(post("/api/admin/cleanup/loadtest-users")
+                        .session(adminSession)
+                        .header("X-Formlimpic", "formlimpic"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.deletedCount").value(2));
+
+        assertTrue(store.isUserDeleted(idleBot1.id()));
+        assertTrue(store.isUserDeleted(idleBot2.id()));
+        assertFalse(store.isUserDeleted(activeBot.id()));
+
+        store.close();
+    }
 }

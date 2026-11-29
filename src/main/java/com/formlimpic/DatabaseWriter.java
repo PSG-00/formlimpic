@@ -45,12 +45,14 @@ public class DatabaseWriter {
                 jdbc.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS membership_code CHAR(6) UNIQUE");
                 jdbc.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS discord_webhook_url TEXT");
                 jdbc.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS role TEXT DEFAULT 'USER'");
+                jdbc.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS deleted_at TIMESTAMPTZ");
                 jdbc.execute("CREATE TABLE IF NOT EXISTS forms (id UUID PRIMARY KEY, owner_id UUID, title TEXT NOT NULL, content TEXT NOT NULL, starts_at TIMESTAMPTZ NOT NULL, expires_at TIMESTAMPTZ NOT NULL)");
                 jdbc.execute("ALTER TABLE forms ADD COLUMN IF NOT EXISTS owner_id UUID");
                 jdbc.execute("ALTER TABLE forms ADD COLUMN IF NOT EXISTS has_bubble BOOLEAN DEFAULT FALSE");
                 jdbc.execute("ALTER TABLE forms ADD COLUMN IF NOT EXISTS has_lightstick BOOLEAN DEFAULT FALSE");
                 jdbc.execute("ALTER TABLE forms ADD COLUMN IF NOT EXISTS admin_created BOOLEAN DEFAULT FALSE");
                 jdbc.execute("ALTER TABLE forms ADD COLUMN IF NOT EXISTS has_delay BOOLEAN DEFAULT TRUE");
+                jdbc.execute("ALTER TABLE forms ADD COLUMN IF NOT EXISTS deleted_at TIMESTAMPTZ");
                 jdbc.execute("CREATE TABLE IF NOT EXISTS memberships (id UUID PRIMARY KEY, form_id UUID NOT NULL REFERENCES forms(id), owner_id UUID NOT NULL, code CHAR(6) NOT NULL, UNIQUE(form_id, code), UNIQUE(form_id, owner_id))");
                 jdbc.execute("CREATE TABLE IF NOT EXISTS submissions (id UUID PRIMARY KEY, form_id UUID NOT NULL REFERENCES forms(id), ticket_id UUID NOT NULL UNIQUE REFERENCES memberships(id), name TEXT NOT NULL, phone TEXT NOT NULL, code CHAR(6) NOT NULL, received_at TIMESTAMPTZ NOT NULL, admission_sequence BIGINT NOT NULL UNIQUE, early BOOLEAN NOT NULL)");
                 jdbc.execute("ALTER TABLE submissions ADD COLUMN IF NOT EXISTS birth_date TEXT");
@@ -72,6 +74,7 @@ public class DatabaseWriter {
             }
             if (System.currentTimeMillis() - lastArchiveCheck >= 60_000) {
                 lastArchiveCheck = System.currentTimeMillis();
+                store.purgeExpiredTrash();
                 archiveFinishedForms();
             }
             if (outage) log.info("PostgreSQL projection resumed; durable journal retained"); outage = false;
@@ -130,6 +133,10 @@ public class DatabaseWriter {
             case "user" -> jdbc.update("INSERT INTO users (id, username, password_hash, membership_code, discord_webhook_url, role, created_at) VALUES (?::uuid, ?, ?, ?, ?, ?, ?) ON CONFLICT (id) DO UPDATE SET role = EXCLUDED.role", p.getProperty("id"), p.getProperty("username"), p.getProperty("hash"), p.getProperty("code"), p.getProperty("webhook", ""), p.getProperty("role", "USER"), time(p, "time"));
             case "user_webhook" -> jdbc.update("UPDATE users SET discord_webhook_url = ? WHERE id = ?::uuid", p.getProperty("webhook"), p.getProperty("userId"));
             case "user_password" -> jdbc.update("UPDATE users SET password_hash = ? WHERE id = ?::uuid", p.getProperty("hash"), p.getProperty("userId"));
+            case "user_role" -> jdbc.update("UPDATE users SET role = ? WHERE id = ?::uuid", p.getProperty("role"), p.getProperty("userId"));
+            case "user_soft_deleted" -> jdbc.update("UPDATE users SET deleted_at = ? WHERE id = ?::uuid", time(p, "time"), p.getProperty("userId"));
+            case "user_restored" -> jdbc.update("UPDATE users SET deleted_at = NULL WHERE id = ?::uuid", p.getProperty("userId"));
+            case "user_purged" -> jdbc.update("DELETE FROM users WHERE id = ?::uuid", p.getProperty("userId"));
             case "form_notified", "form_archived" -> {}
             case "form" -> {
                 String owner = p.getProperty("owner");
@@ -140,7 +147,9 @@ public class DatabaseWriter {
                 boolean hasDelay = Boolean.parseBoolean(p.getProperty("hasDelay", "true"));
                 jdbc.update("INSERT INTO forms (id, owner_id, title, content, starts_at, expires_at, has_bubble, has_lightstick, admin_created, has_delay) VALUES (?::uuid, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (id) DO UPDATE SET has_bubble = EXCLUDED.has_bubble, has_lightstick = EXCLUDED.has_lightstick, admin_created = EXCLUDED.admin_created, has_delay = EXCLUDED.has_delay", p.getProperty("id"), ownerId, p.getProperty("title"), p.getProperty("content"), time(p, "start"), time(p, "end"), hasBubble, hasLightstick, adminCreated, hasDelay);
             }
-            case "form_deleted" -> {
+            case "form_soft_deleted" -> jdbc.update("UPDATE forms SET deleted_at = ? WHERE id = ?::uuid", time(p, "time"), p.getProperty("id"));
+            case "form_restored" -> jdbc.update("UPDATE forms SET deleted_at = NULL WHERE id = ?::uuid", p.getProperty("id"));
+            case "form_deleted", "form_purged" -> {
                 String formId = p.getProperty("id");
                 jdbc.update("DELETE FROM submissions WHERE form_id = ?::uuid", formId);
                 jdbc.update("DELETE FROM memberships WHERE form_id = ?::uuid", formId);

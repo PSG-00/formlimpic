@@ -1,6 +1,6 @@
 const app = document.querySelector('#app');
 const userNav = document.querySelector('#user-nav');
-let timer, offset = 0, currentUser = null, adminOnlyFormCreation = false;
+let timer, offset = 0, currentUser = null, adminOnlyFormCreation = false, homeTab = 'open';
 
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const date = s => new Date(s).toLocaleString('ko-KR', { timeZone: 'Asia/Seoul', hour12: false });
@@ -72,6 +72,7 @@ function renderNav() {
     const isAdmin = currentUser.role === 'ADMIN';
     userNav.innerHTML = `
       <span class="user-name">${esc(currentUser.username)}님${isAdmin ? ' <span class="admin-badge">👑 <span class="admin-badge-text">관리자</span></span>' : ''}</span>
+      ${isAdmin ? '<a href="#admin" class="button btn-sm admin-nav-btn">👑 관리자</a>' : ''}
       <a href="#my" class="button secondary btn-sm">마이페이지</a>
       <button type="button" class="secondary btn-sm" id="logout-btn">로그아웃</button>
     `;
@@ -98,12 +99,14 @@ async function route() {
   clearInterval(timer);
   try {
     const raw = location.hash.slice(1);
-    const [kind, id, extra] = raw.split('/');
+    const cleanRaw = raw.split('?')[0];
+    const [kind, id, extra] = cleanRaw.split('/');
 
     if (kind === 'login') return renderLogin();
     if (kind === 'signup') return renderSignup();
     if (kind === 'privacy') return renderPrivacy();
     if (kind === 'my') return await renderMyPage(id || 'submissions');
+    if (kind === 'admin') return await renderAdminPage(id || 'users');
     if (kind === 'new') {
       if (!currentUser) {
         toast('폼림픽을 개설하려면 먼저 로그인해주세요.');
@@ -137,6 +140,8 @@ function renderLogin() {
   const kakaoError = new URLSearchParams(location.hash.split('?')[1] || '').get('kakaoError');
   if (kakaoError === 'cancel') {
     setTimeout(() => toast('카카오 로그인이 취소되었습니다.'), 100);
+  } else if (kakaoError === 'deleted') {
+    setTimeout(() => toast('삭제 대기 중인 계정입니다. 관리자에게 복구를 문의하세요.'), 100);
   } else if (kakaoError === 'fail') {
     setTimeout(() => toast('카카오 로그인 중 오류가 발생했습니다. 다시 시도해주세요.'), 100);
   }
@@ -444,30 +449,14 @@ async function renderMyPage(tab = 'submissions') {
 
       ${isAdmin ? `
         <div class="admin-card">
-          <div class="eyebrow">ADMINISTRATION CONSOLE</div>
-          <h2 style="margin:6px 0 10px;font-size:18px;">👑 관리자 제어판</h2>
-          <p class="small" style="margin:0 0 14px;">관리자 전용 권한 설정 및 폼림픽 생성 정책을 제어합니다.</p>
-          <div class="admin-control-row">
+          <div class="admin-control-row" style="margin-top:0;">
             <div>
-              <strong>폼림픽 개설 권한</strong>
-              <div class="small muted" id="admin-status-desc" style="margin-top:4px;">
-                ${adminOnlyFormCreation ? '🔒 현재 <strong>관리자만</strong> 새 폼림픽을 만들 수 있습니다.' : '🔓 현재 <strong>모든 회원</strong>이 자유롭게 폼림픽을 만들 수 있습니다.'}
-              </div>
+              <div class="eyebrow">ADMINISTRATION CONSOLE</div>
+              <h2 style="margin:4px 0 4px;font-size:18px;">👑 관리자 전용 페이지</h2>
+              <p class="small" style="margin:0;">회원 관리(승격·삭제·30일 복구), 삭제된 폼 복구 및 일괄 데이터 정리는 전용 관리자 페이지에서 수행할 수 있습니다.</p>
             </div>
-            <button type="button" id="btn-toggle-creation" class="${adminOnlyFormCreation ? 'btn-toggle-on' : 'btn-toggle-off'}">
-              ${adminOnlyFormCreation ? '🔒 관리자 전용 [ON]' : '🔓 전체 개설 허용 [OFF]'}
-            </button>
+            <a href="#admin" class="button">관리자 페이지 열기 →</a>
           </div>
-          <div class="admin-control-row" style="padding-top:14px;border-top:1px solid rgba(217,70,239,0.2);">
-            <div>
-              <strong>가입 회원 및 알림 현황</strong>
-              <div class="small muted" id="admin-users-summary" style="margin-top:4px;">
-                가입된 전체 회원, 멤버십 코드 및 디스코드 알림 등록 여부를 조회합니다.
-              </div>
-            </div>
-            <button type="button" id="btn-toggle-users" class="secondary">👥 회원 목록 보기</button>
-          </div>
-          <div id="admin-users-panel" style="display:none;margin-top:16px;"></div>
         </div>
       ` : ''}
 
@@ -502,105 +491,6 @@ async function renderMyPage(tab = 'submissions') {
       <div id="tab-content">불러오는 중...</div>
     </div>
   `;
-
-  if (isAdmin) {
-    const toggleBtn = document.querySelector('#btn-toggle-creation');
-    if (toggleBtn) {
-      toggleBtn.onclick = async () => {
-        toggleBtn.disabled = true;
-        try {
-          const nextState = !adminOnlyFormCreation;
-          const res = await api('/admin/settings/form-creation', 'PUT', { adminOnly: nextState });
-          adminOnlyFormCreation = !!res.adminOnlyFormCreation;
-          toast(adminOnlyFormCreation ? '폼림픽 개설이 관리자 전용으로 설정되었습니다.' : '모든 회원이 폼림픽을 개설할 수 있도록 허용되었습니다.');
-          await renderMyPage(tab);
-        } catch (err) {
-          toast(err.message);
-          toggleBtn.disabled = false;
-        }
-      };
-    }
-
-    const usersBtn = document.querySelector('#btn-toggle-users');
-    const usersPanel = document.querySelector('#admin-users-panel');
-    const usersSummary = document.querySelector('#admin-users-summary');
-    if (usersBtn && usersPanel) {
-      let loadedUsers = null;
-      const renderUsersTable = (data, query = '', filter = 'all') => {
-        const q = query.trim().toLowerCase();
-        const filtered = data.users.filter(u => {
-          if (filter === 'webhook' && !u.hasDiscordWebhook) return false;
-          if (filter === 'kakao' && !u.isKakao) return false;
-          if (!q) return true;
-          return (u.username || '').toLowerCase().includes(q)
-            || (u.membershipCode || '').toLowerCase().includes(q);
-        });
-        const rowsHtml = filtered.map(u => `
-          <tr>
-            <td>
-              <strong>${esc(u.username)}</strong>
-              ${u.role === 'ADMIN' ? '<span class="admin-badge" style="margin-left:4px;">👑</span>' : ''}
-              ${u.isKakao ? '<span class="kakao-mini-badge">카카오</span>' : ''}
-            </td>
-            <td><code>${esc(u.membershipCode || '')}</code></td>
-            <td>${u.hasDiscordWebhook ? '<span class="status-ok">✅ 등록됨</span>' : '<span class="muted">미등록</span>'}</td>
-            <td class="small muted">${u.createdAt ? date(u.createdAt) : '-'}</td>
-          </tr>
-        `).join('');
-        const tbody = usersPanel.querySelector('tbody');
-        const countEl = usersPanel.querySelector('#admin-users-filtered-count');
-        if (tbody) tbody.innerHTML = rowsHtml || '<tr><td colspan="4" class="muted" style="text-align:center;padding:16px;">조건에 맞는 회원이 없습니다.</td></tr>';
-        if (countEl) countEl.textContent = `${filtered.length}명 표시`;
-      };
-
-      usersBtn.onclick = async () => {
-        if (usersPanel.style.display === 'block') {
-          usersPanel.style.display = 'none';
-          usersBtn.textContent = '👥 회원 목록 보기';
-          return;
-        }
-        usersPanel.style.display = 'block';
-        usersBtn.textContent = '▲ 회원 목록 접기';
-        if (!loadedUsers) {
-          usersPanel.innerHTML = '<p class="small muted">회원 목록을 불러오는 중...</p>';
-          try {
-            loadedUsers = await api('/admin/users');
-            if (usersSummary) {
-              usersSummary.innerHTML = `전체 <strong>${loadedUsers.totalUsers}명</strong> · 디스코드 웹훅 <strong>${loadedUsers.webhookRegisteredCount}명</strong> · 카카오 가입 <strong>${loadedUsers.kakaoUsersCount}명</strong>`;
-            }
-            usersPanel.innerHTML = `
-              <div class="admin-users-toolbar">
-                <input id="admin-user-search" placeholder="아이디 또는 멤버십 코드 검색" autocomplete="off">
-                <select id="admin-user-filter">
-                  <option value="all">전체 회원 (${loadedUsers.totalUsers})</option>
-                  <option value="webhook">디스코드 알림 등록 (${loadedUsers.webhookRegisteredCount})</option>
-                  <option value="kakao">카카오 로그인 (${loadedUsers.kakaoUsersCount})</option>
-                </select>
-                <span class="small muted" id="admin-users-filtered-count"></span>
-              </div>
-              <div class="table-wrap admin-users-table-wrap">
-                <table>
-                  <thead>
-                    <tr><th>아이디</th><th>멤버십 코드</th><th>디스코드 알림</th><th>가입일시 (KST)</th></tr>
-                  </thead>
-                  <tbody></tbody>
-                </table>
-              </div>
-            `;
-            const searchEl = usersPanel.querySelector('#admin-user-search');
-            const filterEl = usersPanel.querySelector('#admin-user-filter');
-            const update = () => renderUsersTable(loadedUsers, searchEl.value, filterEl.value);
-            searchEl.oninput = update;
-            filterEl.onchange = update;
-            update();
-          } catch (err) {
-            usersPanel.innerHTML = `<p class="small" style="color:#dc2626;">불러오기 실패: ${esc(err.message)}</p>`;
-            loadedUsers = null;
-          }
-        }
-      };
-    }
-  }
 
   const btnDeleteWebhook = document.querySelector('#btn-delete-webhook');
   if (btnDeleteWebhook) {
@@ -730,9 +620,441 @@ async function renderMyPage(tab = 'submissions') {
   }
 }
 
+function daysLeft(purgeAt) {
+  if (!purgeAt) return 30;
+  const ms = Date.parse(purgeAt) - now();
+  return Math.max(0, Math.ceil(ms / 86400000));
+}
+
+async function renderAdminPage(tab = 'users') {
+  if (!currentUser) {
+    location.hash = 'login';
+    return;
+  }
+  if (currentUser.role !== 'ADMIN') {
+    toast('관리자 권한이 필요합니다.');
+    location.hash = '';
+    return;
+  }
+
+  app.innerHTML = `
+    <div class="panel">
+      <a class="back" href="#">← 홈으로</a>
+      <h1>👑 관리자 페이지</h1>
+      <p>회원 권한·삭제 관리, 삭제된 폼 복구(30일 보관) 및 운영 데이터 정리를 한곳에서 제어합니다.</p>
+
+      <div class="tab-bar">
+        <button type="button" class="tab-btn ${tab === 'users' ? 'active' : ''}" id="admin-tab-users">👥 회원 관리</button>
+        <button type="button" class="tab-btn ${tab === 'forms' ? 'active' : ''}" id="admin-tab-forms">🗑️ 삭제된 폼 관리</button>
+        <button type="button" class="tab-btn ${tab === 'settings' ? 'active' : ''}" id="admin-tab-settings">⚙️ 설정 및 일괄 정리</button>
+      </div>
+
+      <div id="admin-tab-body">불러오는 중...</div>
+    </div>
+  `;
+
+  document.querySelector('#admin-tab-users').onclick = () => location.hash = 'admin/users';
+  document.querySelector('#admin-tab-forms').onclick = () => location.hash = 'admin/forms';
+  document.querySelector('#admin-tab-settings').onclick = () => location.hash = 'admin/settings';
+
+  const body = document.querySelector('#admin-tab-body');
+
+  if (tab === 'users') {
+    const data = await api('/admin/users');
+    let viewMode = 'active';
+    let pageLimit = 100;
+
+    body.innerHTML = `
+      <div class="admin-kpi-grid">
+        <div class="admin-kpi"><div class="small muted">활성 회원</div><div class="admin-kpi-val">${data.totalUsers}명</div></div>
+        <div class="admin-kpi"><div class="small muted">관리자</div><div class="admin-kpi-val">${data.adminUsersCount}명</div></div>
+        <div class="admin-kpi"><div class="small muted">디스코드 알림 연동</div><div class="admin-kpi-val">${data.webhookRegisteredCount}명</div></div>
+        <div class="admin-kpi"><div class="small muted">카카오 가입</div><div class="admin-kpi-val">${data.kakaoUsersCount}명</div></div>
+        <div class="admin-kpi"><div class="small muted">삭제 보관 (30일)</div><div class="admin-kpi-val">${data.deletedUsersCount}명</div></div>
+      </div>
+
+      <div class="admin-subtabs">
+        <button type="button" class="subtab-btn active" id="subtab-active-users">활성 회원 (${data.totalUsers})</button>
+        <button type="button" class="subtab-btn" id="subtab-deleted-users">🗑️ 삭제된 회원 · 30일 보관 (${data.deletedUsersCount})</button>
+      </div>
+
+      <div class="admin-users-toolbar">
+        <input id="admin-user-search" placeholder="아이디 또는 멤버십 코드 검색" autocomplete="off">
+        <select id="admin-user-filter">
+          <option value="all">전체 보기</option>
+          <option value="admin">관리자만</option>
+          <option value="webhook">디스코드 알림 등록</option>
+          <option value="kakao">카카오 로그인</option>
+        </select>
+        <span class="small muted" id="admin-users-filtered-count"></span>
+      </div>
+
+      <div class="table-wrap admin-users-table-wrap">
+        <table>
+          <thead id="admin-users-thead"></thead>
+          <tbody id="admin-users-tbody"></tbody>
+        </table>
+      </div>
+      <div id="admin-users-more-wrap" style="text-align:center;margin-top:12px;"></div>
+    `;
+
+    const searchEl = body.querySelector('#admin-user-search');
+    const filterEl = body.querySelector('#admin-user-filter');
+    const thead = body.querySelector('#admin-users-thead');
+    const tbody = body.querySelector('#admin-users-tbody');
+    const countEl = body.querySelector('#admin-users-filtered-count');
+    const moreWrap = body.querySelector('#admin-users-more-wrap');
+    const btnActive = body.querySelector('#subtab-active-users');
+    const btnDeleted = body.querySelector('#subtab-deleted-users');
+
+    const draw = () => {
+      const q = searchEl.value.trim().toLowerCase();
+      const filter = filterEl.value;
+      const source = viewMode === 'active' ? data.users : data.deletedUsers;
+      const filtered = source.filter(u => {
+        if (filter === 'admin' && u.role !== 'ADMIN') return false;
+        if (filter === 'webhook' && !u.hasDiscordWebhook) return false;
+        if (filter === 'kakao' && !u.isKakao) return false;
+        if (!q) return true;
+        return (u.username || '').toLowerCase().includes(q)
+          || (u.membershipCode || '').toLowerCase().includes(q);
+      });
+
+      countEl.textContent = `총 ${filtered.length}명`;
+      const visible = filtered.slice(0, pageLimit);
+
+      if (viewMode === 'active') {
+        thead.innerHTML = '<tr><th>아이디</th><th>멤버십 코드</th><th>디스코드 알림</th><th>가입일시 (KST)</th><th>관리</th></tr>';
+        tbody.innerHTML = visible.map(u => {
+          const isRoot = (u.username || '').toLowerCase() === 'admin';
+          const isMe = u.id === currentUser.id;
+          let actions = '';
+          if (isRoot) {
+            actions = '<span class="small muted">기본 관리자</span>';
+          } else if (isMe) {
+            actions = '<span class="small muted">본인 계정</span>';
+          } else {
+            const roleBtn = u.role === 'ADMIN'
+              ? `<button type="button" class="secondary btn-xs" data-act="demote" data-id="${u.id}" data-name="${esc(u.username)}">일반 전환</button>`
+              : `<button type="button" class="secondary btn-xs" data-act="promote" data-id="${u.id}" data-name="${esc(u.username)}">👑 승격</button>`;
+            actions = `${roleBtn} <button type="button" class="btn-danger btn-xs" data-act="del-user" data-id="${u.id}" data-name="${esc(u.username)}">삭제</button>`;
+          }
+          return `
+            <tr>
+              <td>
+                <strong>${esc(u.username)}</strong>
+                ${u.role === 'ADMIN' ? '<span class="admin-badge" style="margin-left:4px;">👑 관리자</span>' : ''}
+                ${u.isKakao ? '<span class="kakao-mini-badge">카카오</span>' : ''}
+              </td>
+              <td><code>${esc(u.membershipCode || '')}</code></td>
+              <td>${u.hasDiscordWebhook ? '<span class="status-ok">✅ 등록됨</span>' : '<span class="muted">미등록</span>'}</td>
+              <td class="small muted">${u.createdAt ? date(u.createdAt) : '-'}</td>
+              <td class="admin-row-actions">${actions}</td>
+            </tr>
+          `;
+        }).join('') || '<tr><td colspan="5" class="muted" style="text-align:center;padding:20px;">조건에 맞는 회원이 없습니다.</td></tr>';
+      } else {
+        thead.innerHTML = '<tr><th>아이디</th><th>멤버십 코드</th><th>삭제일시 · 복구 기한</th><th>관리</th></tr>';
+        tbody.innerHTML = visible.map(u => {
+          const dLeft = daysLeft(u.purgeAt);
+          return `
+            <tr>
+              <td>
+                <strong>${esc(u.username)}</strong>
+                ${u.role === 'ADMIN' ? '<span class="admin-badge" style="margin-left:4px;">👑 관리자</span>' : ''}
+                ${u.isKakao ? '<span class="kakao-mini-badge">카카오</span>' : ''}
+              </td>
+              <td><code>${esc(u.membershipCode || '')}</code></td>
+              <td class="small muted">${u.deletedAt ? date(u.deletedAt) : '-'} <span class="dday-badge">D-${dLeft}</span></td>
+              <td class="admin-row-actions">
+                <button type="button" class="secondary btn-xs" data-act="restore-user" data-id="${u.id}" data-name="${esc(u.username)}">♻️ 복구</button>
+                <button type="button" class="btn-danger btn-xs" data-act="purge-user" data-id="${u.id}" data-name="${esc(u.username)}">영구 삭제</button>
+              </td>
+            </tr>
+          `;
+        }).join('') || '<tr><td colspan="4" class="muted" style="text-align:center;padding:20px;">삭제 보관 중인 회원이 없습니다.</td></tr>';
+      }
+
+      if (visible.length < filtered.length) {
+        moreWrap.innerHTML = `<button type="button" class="secondary btn-sm" id="btn-more-users">더 보기 (${visible.length} / ${filtered.length})</button>`;
+        moreWrap.querySelector('#btn-more-users').onclick = () => {
+          pageLimit += 200;
+          draw();
+        };
+      } else {
+        moreWrap.innerHTML = '';
+      }
+    };
+
+    tbody.onclick = async e => {
+      const btn = e.target.closest('button[data-act]');
+      if (!btn) return;
+      const act = btn.dataset.act;
+      const uid = btn.dataset.id;
+      const uname = btn.dataset.name;
+      btn.disabled = true;
+      try {
+        if (act === 'promote') {
+          if (!confirm(`'${uname}' 회원을 관리자로 승격하시겠습니까?`)) { btn.disabled = false; return; }
+          await api(`/admin/users/${uid}/role`, 'PUT', { role: 'ADMIN' });
+          toast(`'${uname}' 회원이 관리자로 승격되었습니다.`);
+        } else if (act === 'demote') {
+          if (!confirm(`'${uname}' 회원의 관리자 권한을 해제하시겠습니까?`)) { btn.disabled = false; return; }
+          await api(`/admin/users/${uid}/role`, 'PUT', { role: 'USER' });
+          toast(`'${uname}' 회원이 일반 회원으로 전환되었습니다.`);
+        } else if (act === 'del-user') {
+          if (!confirm(`'${uname}' 계정을 삭제하시겠습니까?\n삭제 후 30일간 휴지통에 보관되며 언제든 복구할 수 있습니다.`)) { btn.disabled = false; return; }
+          await api(`/admin/users/${uid}`, 'DELETE');
+          toast(`'${uname}' 계정이 삭제 보관함으로 이동되었습니다. (30일간 복구 가능)`);
+        } else if (act === 'restore-user') {
+          await api(`/admin/users/${uid}/restore`, 'POST');
+          toast(`'${uname}' 계정이 정상 복구되었습니다.`);
+        } else if (act === 'purge-user') {
+          if (!confirm(`'${uname}' 계정을 영구 삭제하시겠습니까?\n영구 삭제 후에는 복구할 수 없습니다.`)) { btn.disabled = false; return; }
+          await api(`/admin/users/${uid}/purge`, 'DELETE');
+          toast(`'${uname}' 계정이 영구 삭제되었습니다.`);
+        }
+        const refreshed = await api('/admin/users');
+        Object.assign(data, refreshed);
+        body.querySelectorAll('.admin-kpi-val')[0].textContent = `${data.totalUsers}명`;
+        body.querySelectorAll('.admin-kpi-val')[1].textContent = `${data.adminUsersCount}명`;
+        body.querySelectorAll('.admin-kpi-val')[2].textContent = `${data.webhookRegisteredCount}명`;
+        body.querySelectorAll('.admin-kpi-val')[3].textContent = `${data.kakaoUsersCount}명`;
+        body.querySelectorAll('.admin-kpi-val')[4].textContent = `${data.deletedUsersCount}명`;
+        btnActive.textContent = `활성 회원 (${data.totalUsers})`;
+        btnDeleted.textContent = `🗑️ 삭제된 회원 · 30일 보관 (${data.deletedUsersCount})`;
+        draw();
+      } catch (err) {
+        toast(err.message);
+        btn.disabled = false;
+      }
+    };
+
+    btnActive.onclick = () => {
+      viewMode = 'active';
+      pageLimit = 100;
+      btnActive.classList.add('active');
+      btnDeleted.classList.remove('active');
+      draw();
+    };
+    btnDeleted.onclick = () => {
+      viewMode = 'deleted';
+      pageLimit = 100;
+      btnDeleted.classList.add('active');
+      btnActive.classList.remove('active');
+      draw();
+    };
+    searchEl.oninput = () => { pageLimit = 100; draw(); };
+    filterEl.onchange = () => { pageLimit = 100; draw(); };
+    draw();
+  } else if (tab === 'forms') {
+    const data = await api('/admin/forms/deleted');
+    let pageLimit = 100;
+
+    body.innerHTML = `
+      <div class="notice" style="margin-bottom:16px;">
+        삭제된 폼림픽은 삭제 시점으로부터 <strong>30일 동안</strong> 모든 접수·순위 기록과 함께 보관되며, 복구 시 즉시 사이트 목록과 결과표에 다시 나타납니다.
+      </div>
+      <div class="admin-users-toolbar">
+        <input id="admin-deleted-form-search" placeholder="삭제된 폼 제목 검색" autocomplete="off">
+        <span class="small muted" id="admin-deleted-forms-count"></span>
+      </div>
+      <div class="table-wrap admin-users-table-wrap">
+        <table>
+          <thead>
+            <tr><th>폼 제목</th><th>참여자</th><th>마감일시 (KST)</th><th>삭제일시 · 복구 기한</th><th>관리</th></tr>
+          </thead>
+          <tbody id="admin-deleted-forms-tbody"></tbody>
+        </table>
+      </div>
+      <div id="admin-forms-more-wrap" style="text-align:center;margin-top:12px;"></div>
+    `;
+
+    const searchEl = body.querySelector('#admin-deleted-form-search');
+    const tbody = body.querySelector('#admin-deleted-forms-tbody');
+    const countEl = body.querySelector('#admin-deleted-forms-count');
+    const moreWrap = body.querySelector('#admin-forms-more-wrap');
+
+    const draw = () => {
+      const q = searchEl.value.trim().toLowerCase();
+      const filtered = data.deletedForms.filter(f => !q || (f.title || '').toLowerCase().includes(q));
+      countEl.textContent = `총 ${filtered.length}개 보관 중`;
+      const visible = filtered.slice(0, pageLimit);
+
+      tbody.innerHTML = visible.map(f => {
+        const dLeft = daysLeft(f.purgeAt);
+        return `
+          <tr>
+            <td><strong>${esc(f.title)}</strong></td>
+            <td>${f.submissions}명</td>
+            <td class="small muted">${f.expiresAt ? date(f.expiresAt) : '-'}</td>
+            <td class="small muted">${f.deletedAt ? date(f.deletedAt) : '-'} <span class="dday-badge">D-${dLeft}</span></td>
+            <td class="admin-row-actions">
+              <button type="button" class="secondary btn-xs" data-act="restore-form" data-id="${f.id}" data-title="${esc(f.title)}">♻️ 복구</button>
+              <button type="button" class="btn-danger btn-xs" data-act="purge-form" data-id="${f.id}" data-title="${esc(f.title)}">영구 삭제</button>
+            </td>
+          </tr>
+        `;
+      }).join('') || '<tr><td colspan="5" class="muted" style="text-align:center;padding:24px;">삭제 보관 중인 폼림픽이 없습니다.</td></tr>';
+
+      if (visible.length < filtered.length) {
+        moreWrap.innerHTML = `<button type="button" class="secondary btn-sm" id="btn-more-forms">더 보기 (${visible.length} / ${filtered.length})</button>`;
+        moreWrap.querySelector('#btn-more-forms').onclick = () => {
+          pageLimit += 200;
+          draw();
+        };
+      } else {
+        moreWrap.innerHTML = '';
+      }
+    };
+
+    tbody.onclick = async e => {
+      const btn = e.target.closest('button[data-act]');
+      if (!btn) return;
+      const act = btn.dataset.act;
+      const fid = btn.dataset.id;
+      const title = btn.dataset.title;
+      btn.disabled = true;
+      try {
+        if (act === 'restore-form') {
+          await api(`/admin/forms/${fid}/restore`, 'POST');
+          toast(`'${title}' 폼림픽이 복구되었습니다!`);
+        } else if (act === 'purge-form') {
+          if (!confirm(`'${title}' 폼림픽을 영구 삭제하시겠습니까?\n관련된 모든 제출 내역이 영구 삭제되며 복구할 수 없습니다.`)) { btn.disabled = false; return; }
+          await api(`/admin/forms/${fid}/purge`, 'DELETE');
+          toast(`'${title}' 폼림픽이 영구 삭제되었습니다.`);
+        }
+        const refreshed = await api('/admin/forms/deleted');
+        Object.assign(data, refreshed);
+        draw();
+      } catch (err) {
+        toast(err.message);
+        btn.disabled = false;
+      }
+    };
+
+    searchEl.oninput = () => { pageLimit = 100; draw(); };
+    draw();
+  } else {
+    const [usersData, formsData] = await Promise.all([api('/admin/users'), api('/admin/forms/deleted')]);
+
+    body.innerHTML = `
+      <div class="admin-card" style="margin-top:0;">
+        <div class="eyebrow">FORM CREATION POLICY</div>
+        <h2 style="margin:6px 0 8px;font-size:18px;">폼림픽 개설 권한 설정</h2>
+        <div class="admin-control-row">
+          <div>
+            <div class="small" id="admin-status-desc">
+              ${adminOnlyFormCreation ? '🔒 현재 <strong>관리자만</strong> 새 폼림픽을 만들 수 있습니다.' : '🔓 현재 <strong>모든 회원</strong>이 자유롭게 폼림픽을 만들 수 있습니다.'}
+            </div>
+          </div>
+          <button type="button" id="btn-toggle-creation" class="${adminOnlyFormCreation ? 'btn-toggle-on' : 'btn-toggle-off'}">
+            ${adminOnlyFormCreation ? '🔒 관리자 전용 [ON]' : '🔓 전체 개설 허용 [OFF]'}
+          </button>
+        </div>
+      </div>
+
+      <div class="webhook-card">
+        <div class="eyebrow">BULK CLEANUP · 30-DAY SAFE SOFT DELETE</div>
+        <h2 style="margin:6px 0 8px;font-size:18px;">🧹 운영 데이터 일괄 정리</h2>
+        <p class="small muted" style="margin:0 0 16px;">정리된 계정과 폼은 즉시 영구 파기되지 않고 <strong>30일간 보관함</strong>으로 이동하여 언제든 복구할 수 있습니다.</p>
+
+        <div class="admin-control-row" style="padding:14px 0;border-top:1px solid #eee;">
+          <div>
+            <strong>소규모 마감 폼 일괄 정리 (참여자 3명 이하)</strong>
+            <div class="small muted" style="margin-top:4px;">
+              현재 마감된 폼 중 참여자 3명 이하인 폼: <strong id="small-forms-count">${formsData.smallClosedFormsCount}개</strong> (진행 중·예정 폼은 제외)
+            </div>
+          </div>
+          <button type="button" id="btn-cleanup-small-forms" class="btn-danger btn-sm" ${formsData.smallClosedFormsCount === 0 ? 'disabled' : ''}>
+            3명 이하 마감 폼 정리 (${formsData.smallClosedFormsCount}개)
+          </button>
+        </div>
+
+        <div class="admin-control-row" style="padding:14px 0;border-top:1px solid #eee;">
+          <div>
+            <strong>미참여 부하테스트 계정(<code>u_*</code>) 일괄 정리</strong>
+            <div class="small muted" style="margin-top:4px;">
+              현재 활성 폼에 참여 내역이 없는 <code>u_</code> 시작 부하테스트 계정: <strong id="idle-u-count">${usersData.idleLoadtestUsersCount}명</strong>
+            </div>
+          </div>
+          <button type="button" id="btn-cleanup-loadtest-users" class="btn-danger btn-sm" ${usersData.idleLoadtestUsersCount === 0 ? 'disabled' : ''}>
+            미참여 u_ 계정 정리 (${usersData.idleLoadtestUsersCount}명)
+          </button>
+        </div>
+      </div>
+    `;
+
+    body.querySelector('#btn-toggle-creation').onclick = async e => {
+      const btn = e.currentTarget;
+      btn.disabled = true;
+      try {
+        const res = await api('/admin/settings/form-creation', 'PUT', { adminOnly: !adminOnlyFormCreation });
+        adminOnlyFormCreation = !!res.adminOnlyFormCreation;
+        toast(adminOnlyFormCreation ? '폼림픽 개설이 관리자 전용으로 설정되었습니다.' : '모든 회원이 폼림픽을 개설할 수 있도록 허용되었습니다.');
+        await renderAdminPage('settings');
+      } catch (err) {
+        toast(err.message);
+        btn.disabled = false;
+      }
+    };
+
+    body.querySelector('#btn-cleanup-small-forms').onclick = async e => {
+      const btn = e.currentTarget;
+      if (!confirm('마감된 폼 중 참여자가 3명 이하인 폼을 모두 정리하시겠습니까?\n정리된 폼은 30일간 [삭제된 폼 관리] 탭에서 복구할 수 있습니다.')) return;
+      btn.disabled = true;
+      try {
+        const res = await api('/admin/cleanup/small-forms', 'POST', { maxParticipants: 3 });
+        toast(`참여자 3명 이하 마감 폼 ${res.deletedCount}개가 정리되었습니다. (30일간 복구 가능)`);
+        await renderAdminPage('settings');
+      } catch (err) {
+        toast(err.message);
+        btn.disabled = false;
+      }
+    };
+
+    body.querySelector('#btn-cleanup-loadtest-users').onclick = async e => {
+      const btn = e.currentTarget;
+      if (!confirm('현재 활성 폼에 참여 중이지 않은 u_ 부하테스트 계정을 모두 정리하시겠습니까?\n정리된 계정은 30일간 [회원 관리 > 삭제된 회원]에서 복구할 수 있습니다.')) return;
+      btn.disabled = true;
+      try {
+        const res = await api('/admin/cleanup/loadtest-users', 'POST');
+        toast(`미참여 u_ 부하테스트 계정 ${res.deletedCount}명이 정리되었습니다. (30일간 복구 가능)`);
+        await renderAdminPage('settings');
+      } catch (err) {
+        toast(err.message);
+        btn.disabled = false;
+      }
+    };
+  }
+}
+
 async function renderHome() {
   const data = await api('/forms');
   const canCreate = !adminOnlyFormCreation || (currentUser && currentUser.role === 'ADMIN');
+  const currentNow = now();
+  const openForms = data.forms
+    .filter(f => currentNow < Date.parse(f.expiresAt))
+    .sort((a, b) => Date.parse(a.startsAt) - Date.parse(b.startsAt));
+  const closedForms = data.forms
+    .filter(f => currentNow >= Date.parse(f.expiresAt))
+    .sort((a, b) => Date.parse(b.expiresAt) - Date.parse(a.expiresAt));
+
+  const cardHtml = f => `
+    <a class="card" href="#form/${f.id}">
+      <div class="badge-row">
+        <span class="badge">${phase(f)}</span>
+        <div class="badge-group">
+          ${f.hasDelay ? '<span class="delay-badge" onclick="event.preventDefault();event.stopPropagation();openDelayModal();" title="대기열 딜레이 안내 보기">딜레이</span>' : ''}
+          ${f.adminCreated ? '<span class="admin-badge">👑 관리자</span>' : ''}
+        </div>
+      </div>
+      <h2>${esc(f.title)}</h2>
+      <p class="muted">신청 ${date(f.startsAt)}<br>마감 ${date(f.expiresAt)}</p>
+      <span class="small">${currentNow >= Date.parse(f.expiresAt) ? '결과 확인하기 ↗' : '폼림픽 참여하기 ↗'}</span>
+    </a>
+  `;
+
   app.innerHTML = `
     <section class="hero">
       <div>
@@ -743,28 +1065,84 @@ async function renderHome() {
       <img src="/hero.jpg" class="hero-art" alt="리센느">
     </section>
     <div class="notice">연습용 서비스입니다. 이름과 연락처에는 반드시 가상 정보를 입력하세요.</div>
-    <div class="section-head">
-      <h2>열려 있는 폼림픽 <span class="muted">${data.forms.length}</span></h2>
+    <div class="section-head home-tabs-head">
+      <div class="home-tabs">
+        <button type="button" class="home-tab-btn ${homeTab === 'open' ? 'active' : ''}" id="home-tab-open">
+          🟢 진행 중인 폼림픽 <span class="tab-count">${openForms.length}</span>
+        </button>
+        <button type="button" class="home-tab-btn ${homeTab === 'closed' ? 'active' : ''}" id="home-tab-closed">
+          🏁 마감된 폼림픽 <span class="tab-count">${closedForms.length}</span>
+        </button>
+      </div>
       ${canCreate ? '<a class="button" href="#new">＋ 폼림픽 만들기</a>' : '<span class="badge" style="background:#fee2e2;color:#991b1b;padding:8px 12px;font-weight:600;">🔒 관리자 전용 개설 모드</span>'}
     </div>
-    <div class="grid">
-      ${data.forms.slice().reverse().map(f => `
-        <a class="card" href="#form/${f.id}">
-          <div class="badge-row">
-            <span class="badge">${phase(f)}</span>
-            <div class="badge-group">
-              ${f.hasDelay ? '<span class="delay-badge" onclick="event.preventDefault();event.stopPropagation();openDelayModal();" title="대기열 딜레이 안내 보기">딜레이</span>' : ''}
-              ${f.adminCreated ? '<span class="admin-badge">👑 관리자</span>' : ''}
-            </div>
-          </div>
-          <h2>${esc(f.title)}</h2>
-          <p class="muted">신청 ${date(f.startsAt)}<br>마감 ${date(f.expiresAt)}</p>
-          <span class="small">폼림픽 확인하기 ↗</span>
-        </a>
-      `).join('')}
-    </div>
-    ${data.forms.length ? '' : '<div class="empty">아직 폼림픽이 없어요. 첫 연습을 열어보세요.</div>'}
+    <div id="home-list-area"></div>
   `;
+
+  let closedLimit = 24;
+  let closedQuery = '';
+  const area = document.querySelector('#home-list-area');
+  const btnOpen = document.querySelector('#home-tab-open');
+  const btnClosed = document.querySelector('#home-tab-closed');
+
+  const drawList = () => {
+    btnOpen.classList.toggle('active', homeTab === 'open');
+    btnClosed.classList.toggle('active', homeTab === 'closed');
+
+    if (homeTab === 'open') {
+      if (openForms.length === 0) {
+        area.innerHTML = `
+          <div class="empty">
+            현재 진행 중이거나 오픈 예정인 폼림픽이 없습니다.<br>
+            ${closedForms.length ? `<div style="margin-top:12px;"><button type="button" class="secondary btn-sm" id="btn-jump-closed">마감된 폼림픽 결과 보기 (${closedForms.length}) →</button></div>` : ''}
+          </div>
+        `;
+        const jumpBtn = area.querySelector('#btn-jump-closed');
+        if (jumpBtn) jumpBtn.onclick = () => { homeTab = 'closed'; drawList(); };
+      } else {
+        area.innerHTML = `<div class="grid">${openForms.map(cardHtml).join('')}</div>`;
+      }
+    } else {
+      const q = closedQuery.trim().toLowerCase();
+      const filtered = closedForms.filter(f => !q || (f.title || '').toLowerCase().includes(q));
+      const visible = filtered.slice(0, closedLimit);
+      area.innerHTML = `
+        ${closedForms.length > 6 ? `
+          <div class="home-search-bar">
+            <input id="closed-form-search" value="${esc(closedQuery)}" placeholder="마감된 폼림픽 제목 검색..." autocomplete="off">
+          </div>
+        ` : ''}
+        ${visible.length
+          ? `<div class="grid">${visible.map(cardHtml).join('')}</div>`
+          : '<div class="empty">마감된 폼림픽이 없습니다.</div>'}
+        ${visible.length < filtered.length
+          ? `<div style="text-align:center;margin-top:20px;"><button type="button" class="secondary" id="btn-more-closed">더 보기 (${visible.length} / ${filtered.length})</button></div>`
+          : ''}
+      `;
+      const searchInput = area.querySelector('#closed-form-search');
+      if (searchInput) {
+        searchInput.oninput = e => {
+          closedQuery = e.target.value;
+          closedLimit = 24;
+          const pos = searchInput.selectionStart;
+          drawList();
+          const nextInput = area.querySelector('#closed-form-search');
+          if (nextInput) { nextInput.focus(); nextInput.setSelectionRange(pos, pos); }
+        };
+      }
+      const moreBtn = area.querySelector('#btn-more-closed');
+      if (moreBtn) {
+        moreBtn.onclick = () => {
+          closedLimit += 24;
+          drawList();
+        };
+      }
+    }
+  };
+
+  btnOpen.onclick = () => { homeTab = 'open'; drawList(); };
+  btnClosed.onclick = () => { homeTab = 'closed'; drawList(); };
+  drawList();
 }
 
 function renderCreate() {
@@ -878,11 +1256,11 @@ async function renderDetail(id) {
     const delBtn = document.querySelector('#btn-delete-form');
     if (delBtn) {
       delBtn.onclick = async () => {
-        if (!confirm(`'${f.title}' 폼림픽을 삭제하시겠습니까?\n이 작업은 되돌릴 수 없으며 관련된 모든 접수 데이터가 영구히 삭제됩니다.`)) return;
+        if (!confirm(`'${f.title}' 폼림픽을 삭제하시겠습니까?\n삭제 후 30일 동안 관리자 페이지에서 언제든 복구할 수 있습니다.`)) return;
         delBtn.disabled = true;
         try {
           await api('/forms/' + id, 'DELETE');
-          toast('폼림픽이 성공적으로 삭제되었습니다.');
+          toast('폼림픽이 삭제 보관함으로 이동되었습니다. (30일간 복구 가능)');
           location.hash = '';
         } catch (err) {
           toast(err.message);

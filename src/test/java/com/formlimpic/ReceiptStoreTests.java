@@ -364,4 +364,57 @@ class ReceiptStoreTests {
             assertFalse(restoredF2.hasDelay());
         }
     }
+
+    @Test
+    void softDeletedUsersAndFormsCanBeRestoredWithin30DaysAndPurgeAfter() throws Exception {
+        TestClock clock = new TestClock();
+        Path path = dir.resolve("soft_delete_journal");
+        String formId;
+        String userId;
+        try (ReceiptStore s = new ReceiptStore(path, clock)) {
+            var u = s.registerUser("alice", "hash");
+            userId = u.id();
+            var f = s.create(userId, "Recoverable Form", "content", clock.value.plusSeconds(10), clock.value.plusSeconds(20));
+            formId = f.id();
+
+            clock.value = f.startsAt();
+            s.ticket(formId, userId);
+            s.submit(formId, userId, "Alice", "010");
+
+            clock.value = ReceiptStore.resultsAt(f).plusSeconds(1);
+            assertEquals(1, s.results(formId).size());
+
+            // Soft-delete form and user
+            s.deleteForm(formId);
+            s.softDeleteUser(userId);
+            assertTrue(s.forms().isEmpty());
+            assertTrue(s.mySubmissions(userId).isEmpty());
+            assertEquals(1, s.deletedForms().size());
+            assertTrue(s.allUsers().isEmpty());
+            assertEquals(1, s.deletedUsers().size());
+        }
+
+        // Survives restart and can be restored within 30 days
+        try (ReceiptStore s = new ReceiptStore(path, clock)) {
+            assertEquals(1, s.deletedForms().size());
+            assertEquals(1, s.deletedUsers().size());
+
+            clock.value = clock.value.plus(Duration.ofDays(29));
+            assertEquals(0, s.purgeExpiredTrash());
+
+            s.restoreForm(formId);
+            s.restoreUser(userId);
+            assertEquals(1, s.forms().size());
+            assertEquals(1, s.results(formId).size());
+            assertEquals(1, s.allUsers().size());
+
+            // Soft-delete again and advance past 30 days -> auto-purged
+            s.deleteForm(formId);
+            s.softDeleteUser(userId);
+            clock.value = clock.value.plus(Duration.ofDays(30)).plusSeconds(1);
+            assertEquals(2, s.purgeExpiredTrash());
+            assertTrue(s.deletedForms().isEmpty());
+            assertTrue(s.deletedUsers().isEmpty());
+        }
+    }
 }
