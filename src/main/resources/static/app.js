@@ -72,7 +72,6 @@ function renderNav() {
     const isAdmin = currentUser.role === 'ADMIN';
     userNav.innerHTML = `
       <span class="user-name">${esc(currentUser.username)}님${isAdmin ? ' <span class="admin-badge">👑 <span class="admin-badge-text">관리자</span></span>' : ''}</span>
-      ${isAdmin ? '<a href="#admin" class="button btn-sm admin-nav-btn">👑 관리자</a>' : ''}
       <a href="#my" class="button secondary btn-sm">마이페이지</a>
       <button type="button" class="secondary btn-sm" id="logout-btn">로그아웃</button>
     `;
@@ -1066,13 +1065,14 @@ async function renderHome() {
     </section>
     <div class="notice">연습용 서비스입니다. 이름과 연락처에는 반드시 가상 정보를 입력하세요.</div>
     <div class="section-head home-tabs-head">
-      <div class="home-tabs">
+      <div class="home-tabs" data-active="${homeTab}">
         <button type="button" class="home-tab-btn ${homeTab === 'open' ? 'active' : ''}" id="home-tab-open">
-          🟢 진행 중인 폼림픽 <span class="tab-count">${openForms.length}</span>
+          진행 중인 폼림픽 <span class="tab-count">${openForms.length}</span>
         </button>
         <button type="button" class="home-tab-btn ${homeTab === 'closed' ? 'active' : ''}" id="home-tab-closed">
-          🏁 마감된 폼림픽 <span class="tab-count">${closedForms.length}</span>
+          마감된 폼림픽 <span class="tab-count">${closedForms.length}</span>
         </button>
+        <span class="home-tab-indicator" aria-hidden="true"></span>
       </div>
       ${canCreate ? '<a class="button" href="#new">＋ 폼림픽 만들기</a>' : '<span class="badge" style="background:#fee2e2;color:#991b1b;padding:8px 12px;font-weight:600;">🔒 관리자 전용 개설 모드</span>'}
     </div>
@@ -1082,10 +1082,12 @@ async function renderHome() {
   let closedLimit = 24;
   let closedQuery = '';
   const area = document.querySelector('#home-list-area');
+  const tabsWrap = document.querySelector('.home-tabs');
   const btnOpen = document.querySelector('#home-tab-open');
   const btnClosed = document.querySelector('#home-tab-closed');
 
   const drawList = () => {
+    tabsWrap.dataset.active = homeTab;
     btnOpen.classList.toggle('active', homeTab === 'open');
     btnClosed.classList.toggle('active', homeTab === 'closed');
 
