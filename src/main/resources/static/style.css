@@ -1016,6 +1016,13 @@ td:first-child {
   font-size: 14px;
   background: white;
 }
+.scroll-sentinel {
+  text-align: center;
+  padding: 20px 0 8px;
+  font-size: 13px;
+  color: #8c8884;
+  display: none;
+}
 .kakao-mini-badge {
   display: inline-block;
   margin-left: 4px;

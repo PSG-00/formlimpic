@@ -1079,14 +1079,24 @@ async function renderHome() {
     <div id="home-list-area"></div>
   `;
 
-  let closedLimit = 24;
+  const CLOSED_PAGE_SIZE = 20;
   let closedQuery = '';
+  let closedShown = 0;
+  let closedObserver = null;
   const area = document.querySelector('#home-list-area');
   const tabsWrap = document.querySelector('.home-tabs');
   const btnOpen = document.querySelector('#home-tab-open');
   const btnClosed = document.querySelector('#home-tab-closed');
 
+  const stopObserver = () => {
+    if (closedObserver) {
+      closedObserver.disconnect();
+      closedObserver = null;
+    }
+  };
+
   const drawList = () => {
+    stopObserver();
     tabsWrap.dataset.active = homeTab;
     btnOpen.classList.toggle('active', homeTab === 'open');
     btnClosed.classList.toggle('active', homeTab === 'closed');
@@ -1104,42 +1114,77 @@ async function renderHome() {
       } else {
         area.innerHTML = `<div class="grid">${openForms.map(cardHtml).join('')}</div>`;
       }
-    } else {
+      return;
+    }
+
+    area.innerHTML = `
+      ${closedForms.length > 6 ? `
+        <div class="home-search-bar">
+          <input id="closed-form-search" value="${esc(closedQuery)}" placeholder="마감된 폼림픽 제목 검색..." autocomplete="off">
+        </div>
+      ` : ''}
+      <div id="closed-grid-wrap"></div>
+      <div id="closed-sentinel" class="scroll-sentinel"></div>
+    `;
+
+    const gridWrap = area.querySelector('#closed-grid-wrap');
+    const sentinel = area.querySelector('#closed-sentinel');
+    const searchInput = area.querySelector('#closed-form-search');
+
+    const renderClosedFiltered = () => {
+      stopObserver();
       const q = closedQuery.trim().toLowerCase();
       const filtered = closedForms.filter(f => !q || (f.title || '').toLowerCase().includes(q));
-      const visible = filtered.slice(0, closedLimit);
-      area.innerHTML = `
-        ${closedForms.length > 6 ? `
-          <div class="home-search-bar">
-            <input id="closed-form-search" value="${esc(closedQuery)}" placeholder="마감된 폼림픽 제목 검색..." autocomplete="off">
-          </div>
-        ` : ''}
-        ${visible.length
-          ? `<div class="grid">${visible.map(cardHtml).join('')}</div>`
-          : '<div class="empty">마감된 폼림픽이 없습니다.</div>'}
-        ${visible.length < filtered.length
-          ? `<div style="text-align:center;margin-top:20px;"><button type="button" class="secondary" id="btn-more-closed">더 보기 (${visible.length} / ${filtered.length})</button></div>`
-          : ''}
-      `;
-      const searchInput = area.querySelector('#closed-form-search');
-      if (searchInput) {
-        searchInput.oninput = e => {
-          closedQuery = e.target.value;
-          closedLimit = 24;
-          const pos = searchInput.selectionStart;
-          drawList();
-          const nextInput = area.querySelector('#closed-form-search');
-          if (nextInput) { nextInput.focus(); nextInput.setSelectionRange(pos, pos); }
-        };
+      closedShown = 0;
+
+      if (!filtered.length) {
+        gridWrap.innerHTML = '<div class="empty">마감된 폼림픽이 없습니다.</div>';
+        sentinel.style.display = 'none';
+        return;
       }
-      const moreBtn = area.querySelector('#btn-more-closed');
-      if (moreBtn) {
-        moreBtn.onclick = () => {
-          closedLimit += 24;
-          drawList();
-        };
+
+      gridWrap.innerHTML = '<div class="grid"></div>';
+      const grid = gridWrap.querySelector('.grid');
+
+      const appendBatch = () => {
+        if (closedShown >= filtered.length) {
+          sentinel.style.display = 'none';
+          stopObserver();
+          return;
+        }
+        const nextSlice = filtered.slice(closedShown, closedShown + CLOSED_PAGE_SIZE);
+        grid.insertAdjacentHTML('beforeend', nextSlice.map(cardHtml).join(''));
+        closedShown += nextSlice.length;
+
+        if (closedShown >= filtered.length) {
+          sentinel.style.display = 'none';
+          stopObserver();
+        } else {
+          sentinel.style.display = 'block';
+          sentinel.textContent = `스크롤하여 더 보기 (${closedShown} / ${filtered.length})`;
+        }
+      };
+
+      appendBatch();
+
+      if (closedShown < filtered.length) {
+        closedObserver = new IntersectionObserver(entries => {
+          if (entries.some(e => e.isIntersecting) && document.body.contains(sentinel)) {
+            appendBatch();
+          }
+        }, { rootMargin: '240px' });
+        closedObserver.observe(sentinel);
       }
+    };
+
+    if (searchInput) {
+      searchInput.oninput = e => {
+        closedQuery = e.target.value;
+        renderClosedFiltered();
+      };
     }
+
+    renderClosedFiltered();
   };
 
   btnOpen.onclick = () => { homeTab = 'open'; drawList(); };
