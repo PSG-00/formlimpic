@@ -846,6 +846,51 @@ td:first-child {
   gap: 16px;
   flex-wrap: wrap;
 }
+.admin-users-toolbar {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  flex-wrap: wrap;
+  margin-bottom: 10px;
+}
+.admin-users-toolbar input {
+  flex: 1;
+  min-width: 180px;
+  padding: 8px 10px;
+  border: 1px solid #d8b4fe;
+  border-radius: 8px;
+  font-size: 13px;
+  background: white;
+}
+.admin-users-toolbar select {
+  padding: 8px 10px;
+  border: 1px solid #d8b4fe;
+  border-radius: 8px;
+  font-size: 13px;
+  background: white;
+}
+.admin-users-table-wrap {
+  background: white;
+  border-radius: 10px;
+  border: 1px solid #e9d5ff;
+  max-height: 380px;
+  overflow-y: auto;
+}
+.kakao-mini-badge {
+  display: inline-block;
+  margin-left: 4px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: #FEE500;
+  color: #191919;
+  font-size: 11px;
+  font-weight: 700;
+}
+.status-ok {
+  color: #059669;
+  font-weight: 600;
+  font-size: 13px;
+}
 .btn-danger {
   background: #dc2626;
   color: white;

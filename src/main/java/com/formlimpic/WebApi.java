@@ -120,6 +120,7 @@ public class WebApi {
         }
     }
     record AdminToggleRequest(boolean adminOnly) {}
+    record AdminUserRow(String id, String username, String membershipCode, String role, boolean hasDiscordWebhook, boolean isKakao, Instant createdAt) {}
 
     @ModelAttribute void headers(HttpServletRequest request, HttpServletResponse response) {
         response.setHeader("Cache-Control", "no-store");
@@ -328,6 +329,28 @@ public class WebApi {
     Object getAdminSettings(HttpServletRequest req) {
         requireAdmin(req);
         return Map.of("adminOnlyFormCreation", store.isAdminOnlyFormCreation());
+    }
+
+    @GetMapping("/admin/users")
+    Object getAdminUsers(HttpServletRequest req) {
+        requireAdmin(req);
+        List<ReceiptStore.User> all = store.allUsers();
+        List<AdminUserRow> rows = new ArrayList<>(all.size());
+        int webhookCount = 0;
+        int kakaoCount = 0;
+        for (ReceiptStore.User u : all) {
+            boolean hasWebhook = u.discordWebhookUrl() != null && !u.discordWebhookUrl().isBlank();
+            boolean isKakao = u.username() != null && u.username().startsWith("kakao_");
+            if (hasWebhook) webhookCount++;
+            if (isKakao) kakaoCount++;
+            rows.add(new AdminUserRow(u.id(), u.username(), u.membershipCode(), u.role(), hasWebhook, isKakao, u.createdAt()));
+        }
+        return Map.of(
+                "totalUsers", rows.size(),
+                "webhookRegisteredCount", webhookCount,
+                "kakaoUsersCount", kakaoCount,
+                "users", rows
+        );
     }
 
     @GetMapping("/forms/{id}") Object detail(@PathVariable String id, HttpServletRequest req) {

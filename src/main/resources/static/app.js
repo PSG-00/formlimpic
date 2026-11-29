@@ -458,6 +458,16 @@ async function renderMyPage(tab = 'submissions') {
               ${adminOnlyFormCreation ? '🔒 관리자 전용 [ON]' : '🔓 전체 개설 허용 [OFF]'}
             </button>
           </div>
+          <div class="admin-control-row" style="padding-top:14px;border-top:1px solid rgba(217,70,239,0.2);">
+            <div>
+              <strong>가입 회원 및 알림 현황</strong>
+              <div class="small muted" id="admin-users-summary" style="margin-top:4px;">
+                가입된 전체 회원, 멤버십 코드 및 디스코드 알림 등록 여부를 조회합니다.
+              </div>
+            </div>
+            <button type="button" id="btn-toggle-users" class="secondary">👥 회원 목록 보기</button>
+          </div>
+          <div id="admin-users-panel" style="display:none;margin-top:16px;"></div>
         </div>
       ` : ''}
 
@@ -507,6 +517,86 @@ async function renderMyPage(tab = 'submissions') {
         } catch (err) {
           toast(err.message);
           toggleBtn.disabled = false;
+        }
+      };
+    }
+
+    const usersBtn = document.querySelector('#btn-toggle-users');
+    const usersPanel = document.querySelector('#admin-users-panel');
+    const usersSummary = document.querySelector('#admin-users-summary');
+    if (usersBtn && usersPanel) {
+      let loadedUsers = null;
+      const renderUsersTable = (data, query = '', filter = 'all') => {
+        const q = query.trim().toLowerCase();
+        const filtered = data.users.filter(u => {
+          if (filter === 'webhook' && !u.hasDiscordWebhook) return false;
+          if (filter === 'kakao' && !u.isKakao) return false;
+          if (!q) return true;
+          return (u.username || '').toLowerCase().includes(q)
+            || (u.membershipCode || '').toLowerCase().includes(q);
+        });
+        const rowsHtml = filtered.map(u => `
+          <tr>
+            <td>
+              <strong>${esc(u.username)}</strong>
+              ${u.role === 'ADMIN' ? '<span class="admin-badge" style="margin-left:4px;">👑</span>' : ''}
+              ${u.isKakao ? '<span class="kakao-mini-badge">카카오</span>' : ''}
+            </td>
+            <td><code>${esc(u.membershipCode || '')}</code></td>
+            <td>${u.hasDiscordWebhook ? '<span class="status-ok">✅ 등록됨</span>' : '<span class="muted">미등록</span>'}</td>
+            <td class="small muted">${u.createdAt ? date(u.createdAt) : '-'}</td>
+          </tr>
+        `).join('');
+        const tbody = usersPanel.querySelector('tbody');
+        const countEl = usersPanel.querySelector('#admin-users-filtered-count');
+        if (tbody) tbody.innerHTML = rowsHtml || '<tr><td colspan="4" class="muted" style="text-align:center;padding:16px;">조건에 맞는 회원이 없습니다.</td></tr>';
+        if (countEl) countEl.textContent = `${filtered.length}명 표시`;
+      };
+
+      usersBtn.onclick = async () => {
+        if (usersPanel.style.display === 'block') {
+          usersPanel.style.display = 'none';
+          usersBtn.textContent = '👥 회원 목록 보기';
+          return;
+        }
+        usersPanel.style.display = 'block';
+        usersBtn.textContent = '▲ 회원 목록 접기';
+        if (!loadedUsers) {
+          usersPanel.innerHTML = '<p class="small muted">회원 목록을 불러오는 중...</p>';
+          try {
+            loadedUsers = await api('/admin/users');
+            if (usersSummary) {
+              usersSummary.innerHTML = `전체 <strong>${loadedUsers.totalUsers}명</strong> · 디스코드 웹훅 <strong>${loadedUsers.webhookRegisteredCount}명</strong> · 카카오 가입 <strong>${loadedUsers.kakaoUsersCount}명</strong>`;
+            }
+            usersPanel.innerHTML = `
+              <div class="admin-users-toolbar">
+                <input id="admin-user-search" placeholder="아이디 또는 멤버십 코드 검색" autocomplete="off">
+                <select id="admin-user-filter">
+                  <option value="all">전체 회원 (${loadedUsers.totalUsers})</option>
+                  <option value="webhook">디스코드 알림 등록 (${loadedUsers.webhookRegisteredCount})</option>
+                  <option value="kakao">카카오 로그인 (${loadedUsers.kakaoUsersCount})</option>
+                </select>
+                <span class="small muted" id="admin-users-filtered-count"></span>
+              </div>
+              <div class="table-wrap admin-users-table-wrap">
+                <table>
+                  <thead>
+                    <tr><th>아이디</th><th>멤버십 코드</th><th>디스코드 알림</th><th>가입일시 (KST)</th></tr>
+                  </thead>
+                  <tbody></tbody>
+                </table>
+              </div>
+            `;
+            const searchEl = usersPanel.querySelector('#admin-user-search');
+            const filterEl = usersPanel.querySelector('#admin-user-filter');
+            const update = () => renderUsersTable(loadedUsers, searchEl.value, filterEl.value);
+            searchEl.oninput = update;
+            filterEl.onchange = update;
+            update();
+          } catch (err) {
+            usersPanel.innerHTML = `<p class="small" style="color:#dc2626;">불러오기 실패: ${esc(err.message)}</p>`;
+            loadedUsers = null;
+          }
         }
       };
     }

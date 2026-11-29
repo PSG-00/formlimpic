@@ -507,6 +507,11 @@ public final class ReceiptStore implements AutoCloseable {
         if (id == null) return Optional.empty();
         return Optional.ofNullable(usersById.get(id));
     }
+    public synchronized List<User> allUsers() {
+        List<User> list = new ArrayList<>(usersById.values());
+        list.sort(Comparator.comparing(User::createdAt, Comparator.nullsLast(Comparator.reverseOrder())));
+        return list;
+    }
     public synchronized List<Form> forms() { return new ArrayList<>(forms.values()); }
     public synchronized Form form(String id) { Form f = forms.get(id); if (f == null) throw new IllegalArgumentException("폼림픽을 찾을 수 없습니다."); return f; }
     public Instant now() { return clock.instant(); }

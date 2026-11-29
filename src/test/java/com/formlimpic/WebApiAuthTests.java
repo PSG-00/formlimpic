@@ -506,4 +506,37 @@ class WebApiAuthTests {
         pool.shutdown();
         store.close();
     }
+
+    @Test
+    void adminUsersEndpointListsUsersAndWebhookStatusOnlyForAdmin() throws Exception {
+        ReceiptStore store = new ReceiptStore(dir.resolve("admin_users_journal"), Clock.systemUTC());
+        var admin = store.registerUser("admin", "secretHash");
+        var normal = store.registerUser("fan1", "secretHash");
+        var kakao = store.registerOrFindOauthUser("kakao_998877", "secretHash");
+        store.updateWebhook(normal.id(), "https://discord.com/api/webhooks/12345/secret-token");
+
+        MockMvc mockMvc = MockMvcBuilders.standaloneSetup(new WebApi(store, new BCryptPasswordEncoder(), new DiscordWebhookService(store))).build();
+        MockHttpSession adminSession = new MockHttpSession();
+        adminSession.setAttribute("auth_user", new WebApi.UserProfile(admin.id(), admin.username(), admin.membershipCode(), "", "ADMIN"));
+        MockHttpSession userSession = new MockHttpSession();
+        userSession.setAttribute("auth_user", new WebApi.UserProfile(normal.id(), normal.username(), normal.membershipCode(), "", "USER"));
+
+        // Non-admin is rejected
+        mockMvc.perform(get("/api/admin/users").session(userSession))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.message").value("관리자 권한이 필요합니다."));
+
+        // Admin receives summary and user list without exposing passwordHash or raw webhook URL
+        mockMvc.perform(get("/api/admin/users").session(adminSession))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.totalUsers").value(3))
+                .andExpect(jsonPath("$.webhookRegisteredCount").value(1))
+                .andExpect(jsonPath("$.kakaoUsersCount").value(1))
+                .andExpect(jsonPath("$.users[?(@.username=='fan1')].hasDiscordWebhook").value(org.hamcrest.Matchers.contains(true)))
+                .andExpect(jsonPath("$.users[?(@.username=='kakao_998877')].isKakao").value(org.hamcrest.Matchers.contains(true)))
+                .andExpect(jsonPath("$.users[0].passwordHash").doesNotExist())
+                .andExpect(jsonPath("$.users[0].discordWebhookUrl").doesNotExist());
+
+        store.close();
+    }
 }
