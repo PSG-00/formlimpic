@@ -660,8 +660,9 @@ async function renderAdminPage(tab = 'users') {
 
   if (tab === 'users') {
     const data = await api('/admin/users');
+    const USER_PAGE_SIZE = 50;
     let viewMode = 'active';
-    let pageLimit = 100;
+    let usersObserver = null;
 
     body.innerHTML = `
       <div class="admin-kpi-grid">
@@ -681,6 +682,7 @@ async function renderAdminPage(tab = 'users') {
         <input id="admin-user-search" placeholder="아이디 또는 멤버십 코드 검색" autocomplete="off">
         <select id="admin-user-filter">
           <option value="all">전체 보기</option>
+          <option value="real">전체 보기 (실제 유저만)</option>
           <option value="admin">관리자만</option>
           <option value="webhook">디스코드 알림 등록</option>
           <option value="kakao">카카오 로그인</option>
@@ -688,29 +690,82 @@ async function renderAdminPage(tab = 'users') {
         <span class="small muted" id="admin-users-filtered-count"></span>
       </div>
 
-      <div class="table-wrap admin-users-table-wrap">
+      <div class="table-wrap admin-users-table-wrap" id="admin-users-scroll-wrap">
         <table>
           <thead id="admin-users-thead"></thead>
           <tbody id="admin-users-tbody"></tbody>
         </table>
+        <div id="admin-users-sentinel" class="scroll-sentinel"></div>
       </div>
-      <div id="admin-users-more-wrap" style="text-align:center;margin-top:12px;"></div>
     `;
 
     const searchEl = body.querySelector('#admin-user-search');
     const filterEl = body.querySelector('#admin-user-filter');
+    const scrollWrap = body.querySelector('#admin-users-scroll-wrap');
     const thead = body.querySelector('#admin-users-thead');
     const tbody = body.querySelector('#admin-users-tbody');
     const countEl = body.querySelector('#admin-users-filtered-count');
-    const moreWrap = body.querySelector('#admin-users-more-wrap');
+    const sentinel = body.querySelector('#admin-users-sentinel');
     const btnActive = body.querySelector('#subtab-active-users');
     const btnDeleted = body.querySelector('#subtab-deleted-users');
 
+    const rowHtml = u => {
+      if (viewMode === 'active') {
+        const isRoot = (u.username || '').toLowerCase() === 'admin';
+        const isMe = u.id === currentUser.id;
+        let actions = '';
+        if (isRoot) {
+          actions = '<span class="small muted">기본 관리자</span>';
+        } else if (isMe) {
+          actions = '<span class="small muted">본인 계정</span>';
+        } else {
+          const roleBtn = u.role === 'ADMIN'
+            ? `<button type="button" class="secondary btn-xs" data-act="demote" data-id="${u.id}" data-name="${esc(u.username)}">일반 전환</button>`
+            : `<button type="button" class="secondary btn-xs" data-act="promote" data-id="${u.id}" data-name="${esc(u.username)}">👑 승격</button>`;
+          actions = `${roleBtn} <button type="button" class="btn-danger btn-xs" data-act="del-user" data-id="${u.id}" data-name="${esc(u.username)}">삭제</button>`;
+        }
+        return `
+          <tr>
+            <td>
+              <strong>${esc(u.username)}</strong>
+              ${u.role === 'ADMIN' ? '<span class="admin-badge" style="margin-left:4px;">👑 관리자</span>' : ''}
+              ${u.isKakao ? '<span class="kakao-mini-badge">카카오</span>' : ''}
+            </td>
+            <td><code>${esc(u.membershipCode || '')}</code></td>
+            <td>${u.hasDiscordWebhook ? '<span class="status-ok">✅ 등록됨</span>' : '<span class="muted">미등록</span>'}</td>
+            <td class="small muted">${u.createdAt ? date(u.createdAt) : '-'}</td>
+            <td class="admin-row-actions">${actions}</td>
+          </tr>
+        `;
+      }
+      const dLeft = daysLeft(u.purgeAt);
+      return `
+        <tr>
+          <td>
+            <strong>${esc(u.username)}</strong>
+            ${u.role === 'ADMIN' ? '<span class="admin-badge" style="margin-left:4px;">👑 관리자</span>' : ''}
+            ${u.isKakao ? '<span class="kakao-mini-badge">카카오</span>' : ''}
+          </td>
+          <td><code>${esc(u.membershipCode || '')}</code></td>
+          <td class="small muted">${u.deletedAt ? date(u.deletedAt) : '-'} <span class="dday-badge">D-${dLeft}</span></td>
+          <td class="admin-row-actions">
+            <button type="button" class="secondary btn-xs" data-act="restore-user" data-id="${u.id}" data-name="${esc(u.username)}">♻️ 복구</button>
+            <button type="button" class="btn-danger btn-xs" data-act="purge-user" data-id="${u.id}" data-name="${esc(u.username)}">영구 삭제</button>
+          </td>
+        </tr>
+      `;
+    };
+
     const draw = () => {
+      if (usersObserver) {
+        usersObserver.disconnect();
+        usersObserver = null;
+      }
       const q = searchEl.value.trim().toLowerCase();
       const filter = filterEl.value;
       const source = viewMode === 'active' ? data.users : data.deletedUsers;
       const filtered = source.filter(u => {
+        if (filter === 'real' && (u.username || '').startsWith('u_')) return false;
         if (filter === 'admin' && u.role !== 'ADMIN') return false;
         if (filter === 'webhook' && !u.hasDiscordWebhook) return false;
         if (filter === 'kakao' && !u.isKakao) return false;
@@ -720,68 +775,50 @@ async function renderAdminPage(tab = 'users') {
       });
 
       countEl.textContent = `총 ${filtered.length}명`;
-      const visible = filtered.slice(0, pageLimit);
+      thead.innerHTML = viewMode === 'active'
+        ? '<tr><th>아이디</th><th>멤버십 코드</th><th>디스코드 알림</th><th>가입일시 (KST)</th><th>관리</th></tr>'
+        : '<tr><th>아이디</th><th>멤버십 코드</th><th>삭제일시 · 복구 기한</th><th>관리</th></tr>';
 
-      if (viewMode === 'active') {
-        thead.innerHTML = '<tr><th>아이디</th><th>멤버십 코드</th><th>디스코드 알림</th><th>가입일시 (KST)</th><th>관리</th></tr>';
-        tbody.innerHTML = visible.map(u => {
-          const isRoot = (u.username || '').toLowerCase() === 'admin';
-          const isMe = u.id === currentUser.id;
-          let actions = '';
-          if (isRoot) {
-            actions = '<span class="small muted">기본 관리자</span>';
-          } else if (isMe) {
-            actions = '<span class="small muted">본인 계정</span>';
-          } else {
-            const roleBtn = u.role === 'ADMIN'
-              ? `<button type="button" class="secondary btn-xs" data-act="demote" data-id="${u.id}" data-name="${esc(u.username)}">일반 전환</button>`
-              : `<button type="button" class="secondary btn-xs" data-act="promote" data-id="${u.id}" data-name="${esc(u.username)}">👑 승격</button>`;
-            actions = `${roleBtn} <button type="button" class="btn-danger btn-xs" data-act="del-user" data-id="${u.id}" data-name="${esc(u.username)}">삭제</button>`;
-          }
-          return `
-            <tr>
-              <td>
-                <strong>${esc(u.username)}</strong>
-                ${u.role === 'ADMIN' ? '<span class="admin-badge" style="margin-left:4px;">👑 관리자</span>' : ''}
-                ${u.isKakao ? '<span class="kakao-mini-badge">카카오</span>' : ''}
-              </td>
-              <td><code>${esc(u.membershipCode || '')}</code></td>
-              <td>${u.hasDiscordWebhook ? '<span class="status-ok">✅ 등록됨</span>' : '<span class="muted">미등록</span>'}</td>
-              <td class="small muted">${u.createdAt ? date(u.createdAt) : '-'}</td>
-              <td class="admin-row-actions">${actions}</td>
-            </tr>
-          `;
-        }).join('') || '<tr><td colspan="5" class="muted" style="text-align:center;padding:20px;">조건에 맞는 회원이 없습니다.</td></tr>';
-      } else {
-        thead.innerHTML = '<tr><th>아이디</th><th>멤버십 코드</th><th>삭제일시 · 복구 기한</th><th>관리</th></tr>';
-        tbody.innerHTML = visible.map(u => {
-          const dLeft = daysLeft(u.purgeAt);
-          return `
-            <tr>
-              <td>
-                <strong>${esc(u.username)}</strong>
-                ${u.role === 'ADMIN' ? '<span class="admin-badge" style="margin-left:4px;">👑 관리자</span>' : ''}
-                ${u.isKakao ? '<span class="kakao-mini-badge">카카오</span>' : ''}
-              </td>
-              <td><code>${esc(u.membershipCode || '')}</code></td>
-              <td class="small muted">${u.deletedAt ? date(u.deletedAt) : '-'} <span class="dday-badge">D-${dLeft}</span></td>
-              <td class="admin-row-actions">
-                <button type="button" class="secondary btn-xs" data-act="restore-user" data-id="${u.id}" data-name="${esc(u.username)}">♻️ 복구</button>
-                <button type="button" class="btn-danger btn-xs" data-act="purge-user" data-id="${u.id}" data-name="${esc(u.username)}">영구 삭제</button>
-              </td>
-            </tr>
-          `;
-        }).join('') || '<tr><td colspan="4" class="muted" style="text-align:center;padding:20px;">삭제 보관 중인 회원이 없습니다.</td></tr>';
+      if (!filtered.length) {
+        tbody.innerHTML = viewMode === 'active'
+          ? '<tr><td colspan="5" class="muted" style="text-align:center;padding:20px;">조건에 맞는 회원이 없습니다.</td></tr>'
+          : '<tr><td colspan="4" class="muted" style="text-align:center;padding:20px;">삭제 보관 중인 회원이 없습니다.</td></tr>';
+        sentinel.style.display = 'none';
+        return;
       }
 
-      if (visible.length < filtered.length) {
-        moreWrap.innerHTML = `<button type="button" class="secondary btn-sm" id="btn-more-users">더 보기 (${visible.length} / ${filtered.length})</button>`;
-        moreWrap.querySelector('#btn-more-users').onclick = () => {
-          pageLimit += 200;
-          draw();
-        };
-      } else {
-        moreWrap.innerHTML = '';
+      tbody.innerHTML = '';
+      scrollWrap.scrollTop = 0;
+      let shown = 0;
+
+      const appendBatch = () => {
+        if (shown >= filtered.length) {
+          sentinel.style.display = 'none';
+          if (usersObserver) { usersObserver.disconnect(); usersObserver = null; }
+          return;
+        }
+        const nextSlice = filtered.slice(shown, shown + USER_PAGE_SIZE);
+        tbody.insertAdjacentHTML('beforeend', nextSlice.map(rowHtml).join(''));
+        shown += nextSlice.length;
+
+        if (shown >= filtered.length) {
+          sentinel.style.display = 'none';
+          if (usersObserver) { usersObserver.disconnect(); usersObserver = null; }
+        } else {
+          sentinel.style.display = 'block';
+          sentinel.textContent = `스크롤하여 더 보기 (${shown} / ${filtered.length})`;
+        }
+      };
+
+      appendBatch();
+
+      if (shown < filtered.length) {
+        usersObserver = new IntersectionObserver(entries => {
+          if (entries.some(e => e.isIntersecting) && document.body.contains(sentinel)) {
+            appendBatch();
+          }
+        }, { root: scrollWrap, rootMargin: '180px' });
+        usersObserver.observe(sentinel);
       }
     };
 
@@ -831,24 +868,23 @@ async function renderAdminPage(tab = 'users') {
 
     btnActive.onclick = () => {
       viewMode = 'active';
-      pageLimit = 100;
       btnActive.classList.add('active');
       btnDeleted.classList.remove('active');
       draw();
     };
     btnDeleted.onclick = () => {
       viewMode = 'deleted';
-      pageLimit = 100;
       btnDeleted.classList.add('active');
       btnActive.classList.remove('active');
       draw();
     };
-    searchEl.oninput = () => { pageLimit = 100; draw(); };
-    filterEl.onchange = () => { pageLimit = 100; draw(); };
+    searchEl.oninput = () => draw();
+    filterEl.onchange = () => draw();
     draw();
   } else if (tab === 'forms') {
     const data = await api('/admin/forms/deleted');
-    let pageLimit = 100;
+    const FORM_PAGE_SIZE = 50;
+    let formsObserver = null;
 
     body.innerHTML = `
       <div class="notice" style="margin-bottom:16px;">
@@ -858,52 +894,86 @@ async function renderAdminPage(tab = 'users') {
         <input id="admin-deleted-form-search" placeholder="삭제된 폼 제목 검색" autocomplete="off">
         <span class="small muted" id="admin-deleted-forms-count"></span>
       </div>
-      <div class="table-wrap admin-users-table-wrap">
+      <div class="table-wrap admin-users-table-wrap" id="admin-forms-scroll-wrap">
         <table>
           <thead>
             <tr><th>폼 제목</th><th>참여자</th><th>마감일시 (KST)</th><th>삭제일시 · 복구 기한</th><th>관리</th></tr>
           </thead>
           <tbody id="admin-deleted-forms-tbody"></tbody>
         </table>
+        <div id="admin-forms-sentinel" class="scroll-sentinel"></div>
       </div>
-      <div id="admin-forms-more-wrap" style="text-align:center;margin-top:12px;"></div>
     `;
 
     const searchEl = body.querySelector('#admin-deleted-form-search');
+    const scrollWrap = body.querySelector('#admin-forms-scroll-wrap');
     const tbody = body.querySelector('#admin-deleted-forms-tbody');
     const countEl = body.querySelector('#admin-deleted-forms-count');
-    const moreWrap = body.querySelector('#admin-forms-more-wrap');
+    const sentinel = body.querySelector('#admin-forms-sentinel');
+
+    const formRowHtml = f => {
+      const dLeft = daysLeft(f.purgeAt);
+      return `
+        <tr>
+          <td><strong>${esc(f.title)}</strong></td>
+          <td>${f.submissions}명</td>
+          <td class="small muted">${f.expiresAt ? date(f.expiresAt) : '-'}</td>
+          <td class="small muted">${f.deletedAt ? date(f.deletedAt) : '-'} <span class="dday-badge">D-${dLeft}</span></td>
+          <td class="admin-row-actions">
+            <button type="button" class="secondary btn-xs" data-act="restore-form" data-id="${f.id}" data-title="${esc(f.title)}">♻️ 복구</button>
+            <button type="button" class="btn-danger btn-xs" data-act="purge-form" data-id="${f.id}" data-title="${esc(f.title)}">영구 삭제</button>
+          </td>
+        </tr>
+      `;
+    };
 
     const draw = () => {
+      if (formsObserver) {
+        formsObserver.disconnect();
+        formsObserver = null;
+      }
       const q = searchEl.value.trim().toLowerCase();
       const filtered = data.deletedForms.filter(f => !q || (f.title || '').toLowerCase().includes(q));
       countEl.textContent = `총 ${filtered.length}개 보관 중`;
-      const visible = filtered.slice(0, pageLimit);
 
-      tbody.innerHTML = visible.map(f => {
-        const dLeft = daysLeft(f.purgeAt);
-        return `
-          <tr>
-            <td><strong>${esc(f.title)}</strong></td>
-            <td>${f.submissions}명</td>
-            <td class="small muted">${f.expiresAt ? date(f.expiresAt) : '-'}</td>
-            <td class="small muted">${f.deletedAt ? date(f.deletedAt) : '-'} <span class="dday-badge">D-${dLeft}</span></td>
-            <td class="admin-row-actions">
-              <button type="button" class="secondary btn-xs" data-act="restore-form" data-id="${f.id}" data-title="${esc(f.title)}">♻️ 복구</button>
-              <button type="button" class="btn-danger btn-xs" data-act="purge-form" data-id="${f.id}" data-title="${esc(f.title)}">영구 삭제</button>
-            </td>
-          </tr>
-        `;
-      }).join('') || '<tr><td colspan="5" class="muted" style="text-align:center;padding:24px;">삭제 보관 중인 폼림픽이 없습니다.</td></tr>';
+      if (!filtered.length) {
+        tbody.innerHTML = '<tr><td colspan="5" class="muted" style="text-align:center;padding:24px;">삭제 보관 중인 폼림픽이 없습니다.</td></tr>';
+        sentinel.style.display = 'none';
+        return;
+      }
 
-      if (visible.length < filtered.length) {
-        moreWrap.innerHTML = `<button type="button" class="secondary btn-sm" id="btn-more-forms">더 보기 (${visible.length} / ${filtered.length})</button>`;
-        moreWrap.querySelector('#btn-more-forms').onclick = () => {
-          pageLimit += 200;
-          draw();
-        };
-      } else {
-        moreWrap.innerHTML = '';
+      tbody.innerHTML = '';
+      scrollWrap.scrollTop = 0;
+      let shown = 0;
+
+      const appendBatch = () => {
+        if (shown >= filtered.length) {
+          sentinel.style.display = 'none';
+          if (formsObserver) { formsObserver.disconnect(); formsObserver = null; }
+          return;
+        }
+        const nextSlice = filtered.slice(shown, shown + FORM_PAGE_SIZE);
+        tbody.insertAdjacentHTML('beforeend', nextSlice.map(formRowHtml).join(''));
+        shown += nextSlice.length;
+
+        if (shown >= filtered.length) {
+          sentinel.style.display = 'none';
+          if (formsObserver) { formsObserver.disconnect(); formsObserver = null; }
+        } else {
+          sentinel.style.display = 'block';
+          sentinel.textContent = `스크롤하여 더 보기 (${shown} / ${filtered.length})`;
+        }
+      };
+
+      appendBatch();
+
+      if (shown < filtered.length) {
+        formsObserver = new IntersectionObserver(entries => {
+          if (entries.some(e => e.isIntersecting) && document.body.contains(sentinel)) {
+            appendBatch();
+          }
+        }, { root: scrollWrap, rootMargin: '180px' });
+        formsObserver.observe(sentinel);
       }
     };
 
@@ -932,7 +1002,7 @@ async function renderAdminPage(tab = 'users') {
       }
     };
 
-    searchEl.oninput = () => { pageLimit = 100; draw(); };
+    searchEl.oninput = () => draw();
     draw();
   } else {
     const [usersData, formsData] = await Promise.all([api('/admin/users'), api('/admin/forms/deleted')]);
