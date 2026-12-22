@@ -570,32 +570,32 @@ public class WebApi {
     static int simulatedDelayMs(long diffFromStart) {
         ThreadLocalRandom random = ThreadLocalRandom.current();
         if (diffFromStart < -400) {
-            // 1단계: 59.60초 이전 (대기열 제로, 순수 통신 지연: 40 ~ 55ms)
-            return 40 + random.nextInt(16);
+            // 1단계: 59.60초 이전 (대기열 제로, 순수 통신 지연: 70 ~ 85ms)
+            return 70 + random.nextInt(16);
         } else if (diffFromStart < -200) {
-            // 2단계: 59.60초 ~ 59.80초 (대기열 극소: 45 ~ 65ms)
-            return 45 + random.nextInt(21);
+            // 2단계: 59.60초 ~ 59.80초 (대기열 극소: 80 ~ 100ms)
+            return 80 + random.nextInt(21);
         } else if (diffFromStart < -80) {
-            // 3단계: 59.80초 ~ 59.92초 (선입력 유입 시작: 60 ~ 90ms)
-            return 60 + random.nextInt(31);
+            // 3단계: 59.80초 ~ 59.92초 (선입력 유입 시작: 100 ~ 130ms)
+            return 100 + random.nextInt(31);
         } else if (diffFromStart < 0) {
-            // 4단계: 59.92초 ~ 정각 직전 (선입력 격전, 적체 시작: 80 ~ 120ms)
-            return 80 + random.nextInt(41);
+            // 4단계: 59.92초 ~ 정각 직전 (선입력 격전, 적체 시작: 130 ~ 170ms)
+            return 130 + random.nextInt(41);
         } else if (diffFromStart < 100) {
-            // 5단계: 정각 00.00초 ~ 00.10초 (정각단 유입, 큐 폭발: 130 ~ 200ms)
-            return 130 + random.nextInt(71);
+            // 5단계: 정각 00.00초 ~ 00.10초 (정각단 유입, 큐 폭발: 190 ~ 260ms)
+            return 190 + random.nextInt(71);
         } else if (diffFromStart < 1500) {
-            // 6단계: 00.10초 ~ 01.50초 (트래픽 정점, 큐 최고조 포화: 200 ~ 320ms)
-            return 200 + random.nextInt(121);
+            // 6단계: 00.10초 ~ 01.50초 (트래픽 정점, 큐 최고조 포화: 280 ~ 420ms)
+            return 280 + random.nextInt(141);
         } else if (diffFromStart < 3000) {
-            // 7단계: 01.50초 ~ 03.00초 (대기열 1차 소진 중: 130 ~ 200ms)
-            return 130 + random.nextInt(71);
+            // 7단계: 01.50초 ~ 03.00초 (대기열 1차 소진 중: 190 ~ 260ms)
+            return 190 + random.nextInt(71);
         } else if (diffFromStart < 5000) {
-            // 8단계: 03.00초 ~ 05.00초 (대기열 막바지 해소 중: 80 ~ 130ms)
-            return 80 + random.nextInt(51);
+            // 8단계: 03.00초 ~ 05.00초 (대기열 막바지 해소 중: 120 ~ 170ms)
+            return 120 + random.nextInt(51);
         } else {
-            // 9단계: 05.00초 이후 (완전 정상화 복귀: 50 ~ 70ms)
-            return 50 + random.nextInt(21);
+            // 9단계: 05.00초 이후 (완전 정상화 복귀: 80 ~ 100ms)
+            return 80 + random.nextInt(21);
         }
     }
 

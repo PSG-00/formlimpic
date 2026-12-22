@@ -169,7 +169,7 @@ class WebApiAuthTests {
         }
         String body = "{\"name\":\"홍길동\",\"birthDate\":\"000101\",\"phone\":\"01012345678\",\"bubble\":\"\",\"lightstick\":\"있음\"}";
 
-        // Clicked 50ms before start: simulated delay 80~120ms lands it after start (선입력 성공)
+        // Clicked 50ms before start: simulated delay 130~170ms lands it after start (선입력 성공)
         Instant arrival = start.minusMillis(50);
         clock.value = arrival;
         MvcResult pending = mockMvc.perform(post("/api/forms/" + delayed.id() + "/submissions")
@@ -185,7 +185,7 @@ class WebApiAuthTests {
                 .andExpect(jsonPath("$.lightstick").value("있음"));
         assertEquals("있음", store.mine(delayed.id(), userId).lightstick());
         long admittedAfterArrival = Duration.between(arrival, store.mine(delayed.id(), userId).receivedAt()).toMillis();
-        assertTrue(admittedAfterArrival >= 80 && admittedAfterArrival <= 120, "admitted " + admittedAfterArrival + "ms after arrival");
+        assertTrue(admittedAfterArrival >= 130 && admittedAfterArrival <= 170, "admitted " + admittedAfterArrival + "ms after arrival");
 
         // No-delay form answers synchronously and is admitted at arrival
         mockMvc.perform(post("/api/forms/" + noDelay.id() + "/submissions")
@@ -247,8 +247,8 @@ class WebApiAuthTests {
 
     @Test
     void simulatedDelayFollowsPhaseTable() {
-        long[][] phases = {{-1000, 40, 55}, {-300, 45, 65}, {-100, 60, 90}, {-1, 80, 120}, {0, 130, 200}, {99, 130, 200},
-                {100, 200, 320}, {2000, 130, 200}, {4000, 80, 130}, {6000, 50, 70}};
+        long[][] phases = {{-1000, 70, 85}, {-300, 80, 100}, {-100, 100, 130}, {-1, 130, 170}, {0, 190, 260}, {99, 190, 260},
+                {100, 280, 420}, {2000, 190, 260}, {4000, 120, 170}, {6000, 80, 100}};
         for (long[] p : phases) {
             for (int i = 0; i < 500; i++) {
                 int d = WebApi.simulatedDelayMs(p[0]);

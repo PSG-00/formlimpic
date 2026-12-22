@@ -1296,7 +1296,7 @@ function renderCreate() {
           <input name="hasBubble" type="checkbox">
           <span>버블(Bubble) 항목 추가</span>
         </label>
-        <p class="small muted" style="margin-top:-2px;margin-bottom:14px;">체크 시 폼 신청 시 마지막에 버블 인증 입력란이 추가됩니다.</p>
+        <p class="small muted" style="margin-top:-2px;margin-bottom:14px;">체크 시 폼 신청 시 마지막에 버블 인증 체크란이 추가됩니다.</p>
         <label class="checkbox-field">
           <input name="hasDelay" type="checkbox" checked>
           <span style="display:inline-flex;align-items:center;gap:6px;">
@@ -1304,7 +1304,7 @@ function renderCreate() {
             <span class="delay-help-btn" onclick="event.preventDefault();event.stopPropagation();openDelayModal();" role="button" tabindex="0" aria-label="딜레이 안내 보기" title="대기열 딜레이 안내 보기">?</span>
           </span>
         </label>
-        <p class="small muted" style="margin-top:-2px;margin-bottom:18px;">체크 시 대기열 트래픽 및 네트워크 응답 지연(40ms~320ms)을 시뮬레이션합니다.</p>
+        <p class="small muted" style="margin-top:-2px;margin-bottom:18px;">체크 시 대기열 트래픽 및 네트워크 응답 지연(70ms~420ms)을 시뮬레이션합니다.</p>
         <div class="notice">신청 시각 이전 제출은 정상 신청자 뒤에 배정됩니다. 마감 후 이름·멤버십 코드·순위·접수 시각이 공개됩니다.</div>
         <button>폼림픽 생성하기</button>
       </form>
@@ -1545,9 +1545,14 @@ async function renderWizard(id) {
         <input name="lightstick" maxlength="20" required value="${esc(draft.lightstick)}" placeholder="예: O 또는 X" autocomplete="off" autofocus>
       `;
     } else if (curStep === 'bubble') {
+      const isChecked = draft.bubble === 'O' || (draft.bubble && draft.bubble.trim().length > 0);
       stepContent = `
         <h2>버블(Bubble) *</h2>
-        <input name="bubble" maxlength="50" required value="${esc(draft.bubble)}" placeholder="예: 원이" autocomplete="off" autofocus>
+        <label class="bubble-check-box ${isChecked ? 'checked' : ''}" id="bubble-box">
+          <input type="checkbox" name="bubble" value="O" required ${isChecked ? 'checked' : ''}>
+          <span class="bubble-check-icon" aria-hidden="true">✓</span>
+          <span class="bubble-check-label">O</span>
+        </label>
       `;
     }
 
@@ -1555,7 +1560,6 @@ async function renderWizard(id) {
       <div class="wizard">
         <div class="actions">
           <a class="back" href="#form/${id}">← ${esc(d.form.title)}</a>
-          <span class="muted">${step + 1} / ${totalSteps}</span>
         </div>
         <div class="progress"><div style="width:${((step + 1) / totalSteps) * 100}%"></div></div>
         <form id="answer">
@@ -1571,8 +1575,17 @@ async function renderWizard(id) {
     `;
 
     // autofocus fallback
-    const inp = document.querySelector('#answer input:not([readonly])');
+    const inp = document.querySelector('#answer input:not([readonly]):not([type="checkbox"])');
     if (inp) inp.focus();
+
+    const bubbleInput = document.querySelector('input[name="bubble"]');
+    const bubbleBox = document.querySelector('#bubble-box');
+    if (bubbleInput && bubbleBox) {
+      bubbleInput.onchange = () => {
+        bubbleBox.classList.toggle('checked', bubbleInput.checked);
+        save();
+      };
+    }
 
     document.querySelector('#prev').onclick = () => {
       save();
@@ -1587,6 +1600,10 @@ async function renderWizard(id) {
     document.querySelector('#answer').onsubmit = async e => {
       e.preventDefault();
       save();
+      if (curStep === 'bubble' && !draft.bubble) {
+        toast('버블 항목을 체크해주세요.');
+        return;
+      }
       if (step < totalSteps - 1) {
         step++;
         render();
@@ -1609,9 +1626,13 @@ async function renderWizard(id) {
   };
 
   function save() {
-    for (const k of ['name', 'birthDate', 'phone', 'bubble', 'lightstick']) {
+    for (const k of ['name', 'birthDate', 'phone', 'lightstick']) {
       const el = document.querySelector(`[name="${k}"]`);
       if (el) draft[k] = el.value;
+    }
+    const bubbleEl = document.querySelector('input[name="bubble"]');
+    if (bubbleEl) {
+      draft.bubble = bubbleEl.checked ? 'O' : '';
     }
     sessionStorage.setItem(key, JSON.stringify(draft));
   }
