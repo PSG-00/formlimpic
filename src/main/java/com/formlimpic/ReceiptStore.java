@@ -19,21 +19,24 @@ public final class ReceiptStore implements AutoCloseable {
             this(id, username, passwordHash, membershipCode, discordWebhookUrl, "USER", createdAt);
         }
     }
-    public record Form(String id, String owner, String title, String content, Instant startsAt, Instant expiresAt, boolean hasBubble, boolean hasLightstick, boolean adminCreated, boolean hasDelay) {
+    public record Form(String id, String owner, String title, String content, Instant startsAt, Instant expiresAt, boolean hasBubble, int bubbleDays, String bubbleMember, boolean hasLightstick, boolean adminCreated, boolean hasDelay) {
+        public Form(String id, String owner, String title, String content, Instant startsAt, Instant expiresAt, boolean hasBubble, boolean hasLightstick, boolean adminCreated, boolean hasDelay) {
+            this(id, owner, title, content, startsAt, expiresAt, hasBubble, 50, "", hasLightstick, adminCreated, hasDelay);
+        }
         public Form(String id, String owner, String title, String content, Instant startsAt, Instant expiresAt, boolean hasBubble, boolean adminCreated, boolean hasDelay) {
-            this(id, owner, title, content, startsAt, expiresAt, hasBubble, false, adminCreated, hasDelay);
+            this(id, owner, title, content, startsAt, expiresAt, hasBubble, 50, "", false, adminCreated, hasDelay);
         }
         public Form(String id, String owner, String title, String content, Instant startsAt, Instant expiresAt, boolean hasBubble, boolean adminCreated) {
-            this(id, owner, title, content, startsAt, expiresAt, hasBubble, false, adminCreated, true);
+            this(id, owner, title, content, startsAt, expiresAt, hasBubble, 50, "", false, adminCreated, true);
         }
         public Form(String id, String owner, String title, String content, Instant startsAt, Instant expiresAt, boolean hasBubble) {
-            this(id, owner, title, content, startsAt, expiresAt, hasBubble, false, false, true);
+            this(id, owner, title, content, startsAt, expiresAt, hasBubble, 50, "", false, false, true);
         }
         public Form(String id, String owner, String title, String content, Instant startsAt, Instant expiresAt) {
-            this(id, owner, title, content, startsAt, expiresAt, false, false, false, true);
+            this(id, owner, title, content, startsAt, expiresAt, false, 50, "", false, false, true);
         }
         public Form(String id, String title, String content, Instant startsAt, Instant expiresAt) {
-            this(id, "", title, content, startsAt, expiresAt, false, false, false, true);
+            this(id, "", title, content, startsAt, expiresAt, false, 50, "", false, false, true);
         }
     }
     public record Ticket(String id, String formId, String owner, String code) {}
@@ -380,8 +383,14 @@ public final class ReceiptStore implements AutoCloseable {
                 }
                 boolean hasDelay = Boolean.parseBoolean(p.getProperty("hasDelay", "true"));
                 boolean hasBubble = Boolean.parseBoolean(p.getProperty("hasBubble", "false"));
+                int bubbleDays = 50;
+                try {
+                    int parsed = Integer.parseInt(p.getProperty("bubbleDays", "50"));
+                    if (parsed > 0) bubbleDays = parsed;
+                } catch (NumberFormatException ignored) {}
+                String bubbleMember = p.getProperty("bubbleMember", "");
                 boolean hasLightstick = Boolean.parseBoolean(p.getProperty("hasLightstick", "false"));
-                forms.put(id, new Form(id, owner, p.getProperty("title"), p.getProperty("content"), Instant.parse(p.getProperty("start")), Instant.parse(p.getProperty("end")), hasBubble, hasLightstick, adminCreated, hasDelay));
+                forms.put(id, new Form(id, owner, p.getProperty("title"), p.getProperty("content"), Instant.parse(p.getProperty("start")), Instant.parse(p.getProperty("end")), hasBubble, bubbleDays, bubbleMember, hasLightstick, adminCreated, hasDelay));
             }
             case "form_soft_deleted" -> {
                 Form f = forms.remove(id);
@@ -472,7 +481,10 @@ public final class ReceiptStore implements AutoCloseable {
         return create(owner, title, content, start, end, hasBubble, false, hasDelay);
     }
     public Form create(String owner, String title, String content, Instant start, Instant end, boolean hasBubble, boolean hasLightstick, boolean hasDelay) {
-        return durable(() -> createLocked(owner, title, content, start, end, hasBubble, hasLightstick, hasDelay));
+        return create(owner, title, content, start, end, hasBubble, 50, "", hasLightstick, hasDelay);
+    }
+    public Form create(String owner, String title, String content, Instant start, Instant end, boolean hasBubble, int bubbleDays, String bubbleMember, boolean hasLightstick, boolean hasDelay) {
+        return durable(() -> createLocked(owner, title, content, start, end, hasBubble, bubbleDays, bubbleMember, hasLightstick, hasDelay));
     }
     public Ticket ticket(String formId, String owner) { return durable(() -> ticketLocked(formId, owner)); }
     /** time: the admission time the receipt is ranked by (server arrival + simulated network delay). */
@@ -723,12 +735,14 @@ public final class ReceiptStore implements AutoCloseable {
     public Form create(String owner, String title, String content, Instant start, Instant end, boolean hasBubble) {
         return create(owner, title, content, start, end, hasBubble, false, true);
     }
-    private synchronized Form createLocked(String owner, String title, String content, Instant start, Instant end, boolean hasBubble, boolean hasLightstick, boolean hasDelay) {
+    private synchronized Form createLocked(String owner, String title, String content, Instant start, Instant end, boolean hasBubble, int bubbleDays, String bubbleMember, boolean hasLightstick, boolean hasDelay) {
         title = text(title, 120); content = text(content, 10000);
         if (start == null || end == null || !start.isAfter(now()) || !end.isAfter(start)) throw new IllegalArgumentException("시작은 현재 이후, 만료는 시작 이후여야 합니다.");
+        int cleanDays = bubbleDays > 0 ? Math.min(bubbleDays, 9999) : 50;
+        String cleanMember = optionalText(bubbleMember, 30);
         String id = UUID.randomUUID().toString();
         boolean adminCreated = isOwnerAdmin(owner);
-        append(props("type", "form", "id", id, "owner", owner != null ? owner : "", "title", title, "content", content, "start", start.toString(), "end", end.toString(), "hasBubble", Boolean.toString(hasBubble), "hasLightstick", Boolean.toString(hasLightstick), "adminCreated", Boolean.toString(adminCreated), "hasDelay", Boolean.toString(hasDelay)));
+        append(props("type", "form", "id", id, "owner", owner != null ? owner : "", "title", title, "content", content, "start", start.toString(), "end", end.toString(), "hasBubble", Boolean.toString(hasBubble), "bubbleDays", Integer.toString(cleanDays), "bubbleMember", cleanMember, "hasLightstick", Boolean.toString(hasLightstick), "adminCreated", Boolean.toString(adminCreated), "hasDelay", Boolean.toString(hasDelay)));
         return forms.get(id);
     }
     private void open(Form f, Instant time) {

@@ -417,4 +417,29 @@ class ReceiptStoreTests {
             assertTrue(s.deletedUsers().isEmpty());
         }
     }
+
+    @Test void bubbleDaysAndMemberOptionRecovery() throws Exception {
+        TestClock clock = new TestClock();
+        Path path = dir.resolve("bubble_opts_journal");
+        String f1Id, f2Id;
+        try (ReceiptStore s = new ReceiptStore(path, clock)) {
+            var u = s.registerUser("bob", "hash");
+            var f1 = s.create(u.id(), "무관 폼", "c", clock.value.plusSeconds(10), clock.value.plusSeconds(20), true, 50, "", false, true);
+            var f2 = s.create(u.id(), "원이 폼", "c", clock.value.plusSeconds(10), clock.value.plusSeconds(20), true, 100, "원이", false, true);
+            f1Id = f1.id();
+            f2Id = f2.id();
+            assertEquals(50, f1.bubbleDays());
+            assertEquals("", f1.bubbleMember());
+            assertEquals(100, f2.bubbleDays());
+            assertEquals("원이", f2.bubbleMember());
+        }
+        try (ReceiptStore restored = new ReceiptStore(path, clock)) {
+            var r1 = restored.form(f1Id);
+            var r2 = restored.form(f2Id);
+            assertEquals(50, r1.bubbleDays());
+            assertEquals("", r1.bubbleMember());
+            assertEquals(100, r2.bubbleDays());
+            assertEquals("원이", r2.bubbleMember());
+        }
+    }
 }

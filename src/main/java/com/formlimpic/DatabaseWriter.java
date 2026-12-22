@@ -49,6 +49,8 @@ public class DatabaseWriter {
                 jdbc.execute("CREATE TABLE IF NOT EXISTS forms (id UUID PRIMARY KEY, owner_id UUID, title TEXT NOT NULL, content TEXT NOT NULL, starts_at TIMESTAMPTZ NOT NULL, expires_at TIMESTAMPTZ NOT NULL)");
                 jdbc.execute("ALTER TABLE forms ADD COLUMN IF NOT EXISTS owner_id UUID");
                 jdbc.execute("ALTER TABLE forms ADD COLUMN IF NOT EXISTS has_bubble BOOLEAN DEFAULT FALSE");
+                jdbc.execute("ALTER TABLE forms ADD COLUMN IF NOT EXISTS bubble_days INT DEFAULT 50");
+                jdbc.execute("ALTER TABLE forms ADD COLUMN IF NOT EXISTS bubble_member TEXT DEFAULT ''");
                 jdbc.execute("ALTER TABLE forms ADD COLUMN IF NOT EXISTS has_lightstick BOOLEAN DEFAULT FALSE");
                 jdbc.execute("ALTER TABLE forms ADD COLUMN IF NOT EXISTS admin_created BOOLEAN DEFAULT FALSE");
                 jdbc.execute("ALTER TABLE forms ADD COLUMN IF NOT EXISTS has_delay BOOLEAN DEFAULT TRUE");
@@ -142,10 +144,16 @@ public class DatabaseWriter {
                 String owner = p.getProperty("owner");
                 Object ownerId = (owner != null && owner.matches("[0-9a-f-]{36}")) ? java.util.UUID.fromString(owner) : null;
                 boolean hasBubble = Boolean.parseBoolean(p.getProperty("hasBubble", "false"));
+                int bubbleDays = 50;
+                try {
+                    int parsed = Integer.parseInt(p.getProperty("bubbleDays", "50"));
+                    if (parsed > 0) bubbleDays = parsed;
+                } catch (NumberFormatException ignored) {}
+                String bubbleMember = p.getProperty("bubbleMember", "");
                 boolean hasLightstick = Boolean.parseBoolean(p.getProperty("hasLightstick", "false"));
                 boolean adminCreated = Boolean.parseBoolean(p.getProperty("adminCreated", "false"));
                 boolean hasDelay = Boolean.parseBoolean(p.getProperty("hasDelay", "true"));
-                jdbc.update("INSERT INTO forms (id, owner_id, title, content, starts_at, expires_at, has_bubble, has_lightstick, admin_created, has_delay) VALUES (?::uuid, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (id) DO UPDATE SET has_bubble = EXCLUDED.has_bubble, has_lightstick = EXCLUDED.has_lightstick, admin_created = EXCLUDED.admin_created, has_delay = EXCLUDED.has_delay", p.getProperty("id"), ownerId, p.getProperty("title"), p.getProperty("content"), time(p, "start"), time(p, "end"), hasBubble, hasLightstick, adminCreated, hasDelay);
+                jdbc.update("INSERT INTO forms (id, owner_id, title, content, starts_at, expires_at, has_bubble, bubble_days, bubble_member, has_lightstick, admin_created, has_delay) VALUES (?::uuid, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (id) DO UPDATE SET has_bubble = EXCLUDED.has_bubble, bubble_days = EXCLUDED.bubble_days, bubble_member = EXCLUDED.bubble_member, has_lightstick = EXCLUDED.has_lightstick, admin_created = EXCLUDED.admin_created, has_delay = EXCLUDED.has_delay", p.getProperty("id"), ownerId, p.getProperty("title"), p.getProperty("content"), time(p, "start"), time(p, "end"), hasBubble, bubbleDays, bubbleMember, hasLightstick, adminCreated, hasDelay);
             }
             case "form_soft_deleted" -> jdbc.update("UPDATE forms SET deleted_at = ? WHERE id = ?::uuid", time(p, "time"), p.getProperty("id"));
             case "form_restored" -> jdbc.update("UPDATE forms SET deleted_at = NULL WHERE id = ?::uuid", p.getProperty("id"));

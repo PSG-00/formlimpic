@@ -1489,4 +1489,29 @@ footer#site-footer {
 .bubble-check-box.checked .bubble-check-icon {
   color: #111111;
 }
+.bubble-options-box {
+  background: #faf8f6;
+  border: 1px solid #e2deda;
+  border-radius: 10px;
+  padding: 14px 16px;
+  margin: -4px 0 16px;
+}
+.bubble-options-grid {
+  display: grid;
+  grid-template-columns: 1fr 1.4fr;
+  gap: 14px;
+}
+.bubble-options-grid select {
+  width: 100%;
+  padding: 10px 12px;
+  border: 1px solid #d5d0cb;
+  border-radius: 8px;
+  font-size: 14px;
+  background: white;
+}
+@media (max-width: 600px) {
+  .bubble-options-grid {
+    grid-template-columns: 1fr;
+  }
+}
 

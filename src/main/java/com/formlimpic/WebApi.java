@@ -97,7 +97,7 @@ public class WebApi {
         return store.isArchived(formId) ? archive().mine(formId, owner) : store.mine(formId, owner);
     }
 
-    record NewForm(String title, String content, Instant startsAt, Instant expiresAt, Boolean hasBubble, Boolean hasLightstick, Boolean hasDelay) {}
+    record NewForm(String title, String content, Instant startsAt, Instant expiresAt, Boolean hasBubble, Integer bubbleDays, String bubbleMember, Boolean hasLightstick, Boolean hasDelay) {}
     record Answer(String name, String birthDate, String phone, String bubble, String lightstick) {
         public Answer(String name, String birthDate, String phone, String bubble) {
             this(name, birthDate, phone, bubble, "");
@@ -324,9 +324,11 @@ public class WebApi {
             throw new IllegalArgumentException("현재 관리자만 폼림픽을 개설할 수 있습니다.");
         }
         boolean hasBubble = f.hasBubble() != null && f.hasBubble();
+        int bubbleDays = (f.bubbleDays() != null && f.bubbleDays() > 0) ? f.bubbleDays() : 50;
+        String bubbleMember = f.bubbleMember() != null ? f.bubbleMember() : "";
         boolean hasLightstick = f.hasLightstick() != null && f.hasLightstick();
         boolean hasDelay = f.hasDelay() == null || f.hasDelay();
-        return store.create(user.id(), f.title(), f.content(), f.startsAt(), f.expiresAt(), hasBubble, hasLightstick, hasDelay);
+        return store.create(user.id(), f.title(), f.content(), f.startsAt(), f.expiresAt(), hasBubble, bubbleDays, bubbleMember, hasLightstick, hasDelay);
     }
 
     @DeleteMapping("/forms/{id}")

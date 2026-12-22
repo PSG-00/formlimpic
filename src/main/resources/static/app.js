@@ -1262,6 +1262,12 @@ async function renderHome() {
   drawList();
 }
 
+function bubblePrompt(f) {
+  const days = (f && f.bubbleDays > 0) ? f.bubbleDays : 50;
+  const member = f && f.bubbleMember ? f.bubbleMember.trim() : '';
+  return member ? `버블 1인 ${days}일 이상 (${member})` : `버블 1인 ${days}일 이상 *멤버 무관*`;
+}
+
 function renderCreate() {
   app.innerHTML = `
     <div class="panel">
@@ -1293,10 +1299,37 @@ function renderCreate() {
         </label>
         <p class="small muted" style="margin-top:-2px;margin-bottom:14px;">체크 시 폼 신청 시 응원봉 실물(Ver.1) 소지 여부 (있으면O, 없으면 X) 입력란이 추가됩니다.</p>
         <label class="checkbox-field">
-          <input name="hasBubble" type="checkbox">
+          <input name="hasBubble" id="has-bubble-chk" type="checkbox">
           <span>버블(Bubble) 항목 추가</span>
         </label>
         <p class="small muted" style="margin-top:-2px;margin-bottom:14px;">체크 시 폼 신청 시 마지막에 버블 인증 체크란이 추가됩니다.</p>
+        <div id="bubble-options" class="bubble-options-box" style="display:none;">
+          <div class="bubble-options-grid">
+            <label class="field" style="margin:0;">
+              <span>구독 일수</span>
+              <div style="display:flex;align-items:center;gap:8px;">
+                <input name="bubbleDays" id="bubble-days-input" type="number" min="1" max="9999" value="50" style="width:100px;">
+                <span class="small">일 이상</span>
+              </div>
+            </label>
+            <label class="field" style="margin:0;">
+              <span>멤버 선택 (선택 안 함 시 *멤버 무관*)</span>
+              <select name="bubbleMemberSelect" id="bubble-member-select">
+                <option value="">선택 안 함 (*멤버 무관*)</option>
+                <option value="원이">원이</option>
+                <option value="리브">리브</option>
+                <option value="미나미">미나미</option>
+                <option value="메이">메이</option>
+                <option value="제나">제나</option>
+                <option value="_custom">직접 입력</option>
+              </select>
+              <input name="bubbleMemberCustom" id="bubble-member-custom" maxlength="30" placeholder="멤버 이름 직접 입력" style="display:none;margin-top:8px;">
+            </label>
+          </div>
+          <div class="small muted" style="margin-top:10px;">
+            표시 문구 미리보기: <strong id="bubble-preview-text" style="color:#202126;">버블 1인 50일 이상 *멤버 무관*</strong>
+          </div>
+        </div>
         <label class="checkbox-field">
           <input name="hasDelay" type="checkbox" checked>
           <span style="display:inline-flex;align-items:center;gap:6px;">
@@ -1311,6 +1344,36 @@ function renderCreate() {
     </div>
   `;
 
+  const hasBubbleChk = document.querySelector('#has-bubble-chk');
+  const bubbleOptions = document.querySelector('#bubble-options');
+  const bubbleDaysInput = document.querySelector('#bubble-days-input');
+  const bubbleMemberSelect = document.querySelector('#bubble-member-select');
+  const bubbleMemberCustom = document.querySelector('#bubble-member-custom');
+  const bubblePreview = document.querySelector('#bubble-preview-text');
+
+  const resolveBubbleMember = () => {
+    if (!bubbleMemberSelect) return '';
+    if (bubbleMemberSelect.value === '_custom') return (bubbleMemberCustom?.value || '').trim();
+    return bubbleMemberSelect.value;
+  };
+  const updateBubblePreview = () => {
+    if (bubbleMemberCustom) {
+      bubbleMemberCustom.style.display = bubbleMemberSelect.value === '_custom' ? 'block' : 'none';
+    }
+    const days = parseInt(bubbleDaysInput?.value || '50', 10) || 50;
+    if (bubblePreview) {
+      bubblePreview.textContent = bubblePrompt({ bubbleDays: days, bubbleMember: resolveBubbleMember() });
+    }
+  };
+  if (hasBubbleChk && bubbleOptions) {
+    hasBubbleChk.onchange = () => {
+      bubbleOptions.style.display = hasBubbleChk.checked ? 'block' : 'none';
+    };
+    bubbleDaysInput?.addEventListener('input', updateBubblePreview);
+    bubbleMemberSelect?.addEventListener('change', updateBubblePreview);
+    bubbleMemberCustom?.addEventListener('input', updateBubblePreview);
+  }
+
   document.querySelector('#create').onsubmit = async e => {
     e.preventDefault();
     const b = e.submitter;
@@ -1324,6 +1387,8 @@ function renderCreate() {
         expiresAt: new Date(f.get('end')).toISOString(),
         hasLightstick: f.get('hasLightstick') === 'on',
         hasBubble: f.get('hasBubble') === 'on',
+        bubbleDays: parseInt(f.get('bubbleDays') || '50', 10) || 50,
+        bubbleMember: resolveBubbleMember(),
         hasDelay: f.get('hasDelay') === 'on'
       });
       location.hash = 'form/' + r.id;
@@ -1547,7 +1612,7 @@ async function renderWizard(id) {
     } else if (curStep === 'bubble') {
       const isChecked = draft.bubble === 'O' || (draft.bubble && draft.bubble.trim().length > 0);
       stepContent = `
-        <h2>버블(Bubble) *</h2>
+        <h2>${esc(bubblePrompt(d.form))}</h2>
         <label class="bubble-check-box ${isChecked ? 'checked' : ''}" id="bubble-box">
           <input type="checkbox" name="bubble" value="O" required ${isChecked ? 'checked' : ''}>
           <span class="bubble-check-icon" aria-hidden="true">✓</span>
